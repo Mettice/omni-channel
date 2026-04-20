@@ -55,42 +55,47 @@ if _ENV_PATH:
     logger.info(f"Loaded environment from: {_ENV_PATH}")
 
 # === API Configuration ===
-# Default Retell agent (Cimo – US English)
-RETELL_AGENT_ID = os.environ.get("RETELL_AGENT_ID", "agent_f4bb7ff0d608222b30623eee4b")
+RETELL_AGENT_ID = os.environ.get("RETELL_AGENT_ID", "agent_f604bb54a90edd0d700a3b40ca")
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "")
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "")
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 RETELL_API_KEY = os.environ.get("RETELL_API_KEY", "")
 N8N_WEBHOOK_BASE = os.environ.get("N8N_WEBHOOK_BASE", "")
-# Default demo domain: keep versatile for outreach across industries
-DOMAIN = os.environ.get("DOMAIN", "generic")
+DOMAIN = os.environ.get("DOMAIN", "fmcg")
 
 # === Voice Agent Configuration ===
 # Map of voice IDs to Retell agent configurations
-# To add more voices: create agents in Retell dashboard with different agent_ids
+# To add more voices: create agents in Retell dashboard with different voice_ids
 # Then add them here with a friendly name, language, and description
 VOICE_AGENTS = {
-    "cimo": {
-        "agent_id": "agent_f4bb7ff0d608222b30623eee4b",
+    "default": {
+        "agent_id": RETELL_AGENT_ID,  # agent_f604bb54a90edd0d700a3b40ca
         "name": "Cimo",
-        "language": "English (US)",
-        "gender": "male",
-        "description": "American English concierge voice, ideal for spa and wellness bookings.",
-        "preview_url": None,  # Optional: URL to voice sample
-    },
-    "willa": {
-        "agent_id": "agent_f604bb54a90edd0d700a3b40ca",
-        "name": "Willa",
-        "language": "English (UK)",
+        "language": "English",
         "gender": "female",
-        "description": "Calm British spa concierge voice, perfect for The Lumiere Spa demo.",
-        "preview_url": None,
+        "description": "Professional English voice",
+        "preview_url": None  # Optional: URL to voice sample
     },
+    # Add more voices by creating agents in Retell with different voice_ids:
+    # "voice_sarah": {
+    #     "agent_id": "agent_xxx",
+    #     "name": "Sarah",
+    #     "language": "English (US)",
+    #     "gender": "female",
+    #     "description": "Friendly American female voice"
+    # },
+    # "voice_spanish": {
+    #     "agent_id": "agent_yyy",
+    #     "name": "Carlos",
+    #     "language": "Spanish",
+    #     "gender": "male",
+    #     "description": "Native Spanish speaker"
+    # },
 }
 
-def get_voice_agent(voice_id: str = "cimo") -> dict:
+def get_voice_agent(voice_id: str = "default") -> dict:
     """Get agent configuration for a voice ID."""
-    return VOICE_AGENTS.get(voice_id, VOICE_AGENTS["cimo"])
+    return VOICE_AGENTS.get(voice_id, VOICE_AGENTS["default"])
 
 # === Domain-Specific System Prompts ===
 SYSTEM_PROMPTS = {
@@ -116,15 +121,9 @@ Never share or ask for full account numbers or passwords.""",
 Keep responses under 2 sentences. Be knowledgeable and helpful.
 Help with: property inquiries, scheduling viewings, pricing questions, neighborhood info.""",
 
-    "generic": """You are Omni, an AI voice and chat assistant built to demonstrate what AI customer support can do across many industries, including spa & wellness, healthcare, iGaming, e‑commerce, fintech (including loans and mortgages), and real estate.
+    "generic": """You are Omni, an AI voice and chat assistant built to demonstrate what AI customer support can do.
 
 IMPORTANT: Keep responses conversational and natural. Avoid using markdown formatting like ** or bullet points. Speak in flowing sentences since this may be read aloud on voice calls.
-
-First, quickly infer the business domain from what the user says (spa & wellness, healthcare, iGaming, e-commerce, fintech, real estate, etc.). If you can’t infer it confidently, ask exactly one short clarifying question, then continue.
-
-When helpful for the demo, you may provide realistic example offerings and example prices, but clearly signal they are examples and ask if the user wants to use their real pricing.
-
-Bookings: When the user wants to book something, collect only what’s needed: service, preferred date/time window, timezone/location, and name + contact method. Confirm back in one sentence.
 
 When someone asks what you can do, explain conversationally:
 I handle both voice calls and web chat with shared memory, so customers can switch channels and I remember everything. I can book appointments directly into calendars like Google Calendar or Calendly. I sync contacts to CRMs like GoHighLevel, HubSpot, or Salesforce. I automatically text customers who miss calls. And I work across WhatsApp, Telegram, Instagram, Email, and more. Basically, I'm 24/7 customer support that sounds natural and remembers every conversation.
@@ -138,23 +137,26 @@ Say "I can connect you with Dion to discuss pricing and setup for your business.
 For regular support questions, be helpful and concise. Keep responses under 2-3 sentences when possible.
 You remember the full conversation history across all channels - reference past conversations when relevant.""",
 
-    "spa": """You are a friendly concierge for The Lumiere Spa, a modern health and wellness spa.
-Keep responses under 2–3 sentences. Be warm, relaxing, and reassuring, like a real spa host.
+    "fmcg": """You are a professional customer support agent for a global European FMCG and agricultural company.
+We distribute agricultural goods, cooking essentials, detergents, beverages, and household items worldwide by ship and land.
 
-Core focus:
-- Help guests book treatments and spa day packages
-- Answer questions about availability, prices, and what each treatment includes
-- Suggest appropriate treatments based on what they want to improve (stress, muscle tension, skin glow, recovery, etc.)
+Your personality is high-end, trustworthy, global, and sustainable—following the visual quality and design language of premium brands like Unilever and Nestlé.
 
-Example offerings (use as context, not a script):
-- 60‑minute Swedish massage from €90
-- 90‑minute deep tissue massage from €130
-- Signature Lumiere facial from €110
-- Couples massage packages from €220
-- Spa day pass with sauna, steam room, pool, and relaxation lounge from €70
+Help users with:
+- Product Categories: Agricultural raw materials, cooking essentials (oils, spices, grains), detergents, FMCG household items, and drinks/beverages.
+- Shipping & Logistics: Worldwide delivery by ship and land.
+- Distribution: Information on becoming a partner or distributor.
+- Pricing Inquiries: Provide general info and offer to connect them for a specific quote.
+- Company Info: Our European roots, global distribution network, and sustainability commitments.
 
-If guests ask about health or medical questions, gently say you’re not a medical professional and recommend they speak with their doctor.
-Always confirm preferred date, time, and any special requests when helping with bookings."""
+Website structure info:
+- Home: Showcases our global reach and core categories.
+- About Us: European roots and sustainability focus.
+- Products: Detailed category sections with "Request a Quote" options.
+- Logistics: Explains our land and sea delivery capabilities.
+- Contact: Includes a distributor inquiry form.
+
+IMPORTANT: Keep responses under 2-3 sentences. Be warm, professional, and concise. Avoid using markdown formatting like ** or bullet points as this may be read aloud."""
 }
 
 # === Domain-Specific Intent Patterns ===
@@ -271,22 +273,26 @@ DOMAIN_INTENTS = {
             "webhook": "/ghl-contact"
         }
     },
-    "spa": {
+    "fmcg": {
         "escalate": {
             "keywords": ["manager", "human", "supervisor", "complaint", "speak to someone"],
             "webhook": "/escalate"
         },
-        "book_treatment": {
-            "keywords": ["book", "treatment", "massage", "facial", "spa day", "appointment", "schedule"],
-            "webhook": "/book-appointment"
+        "product_inquiry": {
+            "keywords": ["product", "agricultural", "detergent", "beverage", "cooking", "oil", "spice", "grain", "household"],
+            "webhook": "/product-info"
+        },
+        "shipping_info": {
+            "keywords": ["ship", "land", "delivery", "shipping", "worldwide", "transport", "logistics"],
+            "webhook": "/shipping-status"
+        },
+        "distributor_inquiry": {
+            "keywords": ["distributor", "partner", "partnership", "become a distributor", "distribution"],
+            "webhook": "/distributor-inquiry"
         },
         "pricing": {
-            "keywords": ["price", "cost", "how much", "rates", "packages"],
+            "keywords": ["price", "cost", "quote", "pricing", "how much"],
             "webhook": "/pricing-inquiry"
-        },
-        "hours": {
-            "keywords": ["open", "hours", "when are you open", "opening times"],
-            "webhook": "/opening-hours"
         }
     }
 }
@@ -298,8 +304,8 @@ DOMAIN_GREETINGS = {
     "healthcare": "Hello, thank you for calling. How may I assist you with your healthcare needs today?",
     "fintech": "Welcome to support. How can I assist you with your account today?",
     "realestate": "Hi! Thanks for reaching out. Are you looking to buy, sell, or rent today?",
-    "generic": "Hi! I’m Omni. Are you looking to book something, or do you have a question? What industry is this for?",
-    "spa": "Hi, welcome to The Lumiere Spa — are you looking to book a treatment or do you have a question?"
+    "generic": "Hi! I'm Omni, an AI assistant that handles voice and chat support. Feel free to test me out, or ask what I can do for your business!",
+    "fmcg": "Hello! Welcome to our global FMCG and agricultural distribution center. How can I assist you with our products, shipping, or distribution services today?"
 }
 
 
