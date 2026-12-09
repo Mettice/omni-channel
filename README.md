@@ -1,477 +1,157 @@
-# Omni AI - Multi-Channel Customer Support Platform
+# Omni AI — voice + chat support agent
 
-A production-ready AI customer support platform that combines voice calls, web chat, and workflow automation with shared memory across all channels.
+An AI customer-support agent that answers by **web chat** and **voice calls**, shares one conversation memory across both, and triggers **n8n** workflows (like escalating to a human) when it detects what the customer wants.
 
-## Architecture Overview
+> **Demo GIF:** not recorded yet. See [Recording the demo](#recording-the-demo).
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     OMNI AI ARCHITECTURE                        │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  FRONTEND (index.html)                                          │
-│  ├── Chat UI (vanilla JS + CSS)                                 │
-│  ├── Voice UI (Retell Web SDK)                                  │
-│  └── Session persistence (localStorage)                         │
-│                                                                 │
-│         ↓ HTTP/WebSocket                                        │
-│                                                                 │
-│  BACKEND (retell/server.py - aiohttp)                           │
-│  ├── POST /create-call → Retell API                             │
-│  ├── POST /chat → OpenAI + Supabase                             │
-│  ├── WS /llm-websocket/{call_id} → Retell streaming             │
-│  ├── Intent detection → n8n webhooks                            │
-│  └── Domain-specific prompts & behaviors                        │
-│                                                                 │
-│         ↓ External APIs                                         │
-│                                                                 │
-│  ├── OpenAI (GPT-4o) - Response generation                      │
-│  ├── Retell AI - Voice call handling                            │
-│  ├── Supabase - Conversation history (PostgreSQL)               │
-│  └── n8n - Workflow automation                                  │
-│      ├── GoHighLevel (CRM)                                      │
-│      ├── Google Calendar                                        │
-│      ├── Twilio (SMS)                                           │
-│      └── Custom webhooks                                        │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+## What it does
+
+- **Chat:** `demo.html` (full page) or `widget.js` (a chat bubble you can embed on any site).
+- **Voice:** browser calls through [Retell AI](https://www.retellai.com/). Replies stream token by token from GPT-4o, so speech starts early.
+- **Shared memory:** the last 10 messages per customer, stored in Supabase, used by both channels.
+- **Intent → action:** hybrid intent detection (keywords plus embeddings) posts one webhook per detected intent to n8n.
+- **Domains:** one industry per deployment, set with `DOMAIN`: `fmcg` (default), `ecommerce`, `igaming`, `healthcare`, `fintech`, `realestate`, `generic`.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  B[demo.html / widget.js] -->|POST /chat| S[aiohttp server<br/>retell/server.py]
+  B -->|POST /create-call| S
+  S <-->|WebSocket, streamed tokens| R[Retell AI voice]
+  S --> O[(OpenAI<br/>gpt-4o, embeddings)]
+  S --> D[(Supabase<br/>history, analytics)]
+  S -. background task .-> N[n8n webhooks]
 ```
 
-## Project Structure
+Full walkthrough with request traces, data model and intent flow: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
-```
-omni n8n/
-├── retell/                    # Backend Python package
-│   ├── __init__.py            # Package initialization
-│   ├── server.py              # Main HTTP/WebSocket handlers
-│   ├── config.py              # Configuration & domain settings
-│   ├── db.py                  # Supabase database operations
-│   ├── llm.py                 # OpenAI LLM operations
-│   ├── intents.py             # Intent detection & webhooks
-│   ├── embeddings.py          # Semantic intent detection (NEW)
-│   └── analytics.py           # Metrics tracking (NEW)
-├── migrations/                # Database migrations
-│   ├── 001_initial_schema.sql # Initial Supabase schema
-│   └── 002_analytics_tables.sql # Analytics tables (NEW)
-├── n8n-workflows/             # Workflow automation templates
-│   ├── ghl-integration.json   # GoHighLevel CRM sync
-│   ├── calendar-booking.json  # Calendar & appointment booking
-│   ├── escalation-workflow.json # Escalation to humans
-│   ├── twilio-sms.json        # SMS notifications
-│   ├── lead-gen-pipeline.json # Automated lead generation
-│   └── bonus-status-workflow.json # iGaming bonus lookup
-├── run.py                     # Server entry point
-├── index.html                 # Full-page chat/voice app
-├── landing.html               # Sales landing page
-├── admin.html                 # Admin dashboard (NEW)
-├── widget.js                  # Embeddable chat widget
-├── widget-demo.html           # Widget embedding demo
-├── requirements.txt           # Python dependencies
-├── .env                       # Environment variables (secrets)
-├── ngrok.yml                  # ngrok tunnel configuration
-└── client-config-template.env # Multi-tenant config template
+## Measured quality
+
+Intent detection is scored on hand-labeled sets, including **holdout sets written before any tuning** ([`evals/`](evals/)).
+
+| Dataset (keyword detector) | Precision | Recall | False triggers* |
+|---|---|---|---|
+| fmcg (44) | 0.81 | 0.61 | 10% |
+| fmcg holdout (21) | 0.83 | 0.71 | 14% |
+| ecommerce (50) | 0.88 | 0.38 | 7% |
+| ecommerce holdout (21) | 0.91 | 0.67 | 17% |
+
+\*Share of messages with no intent that still fired a webhook. Before tuning, the fmcg holdout was at 57%.
+
+The semantic and hybrid scores are not measured yet. Answer quality (accuracy, grounding) has no eval yet; see the [upgrade plan](docs/UPGRADE_PLAN.md).
+
+## Quick start
+
+Needs Python 3.10+, and keys for OpenAI, Supabase and (for voice) Retell.
+
+```powershell
+python -m venv venv; .\venv\Scripts\Activate.ps1; pip install -r requirements.txt
 ```
 
-## Technology Stack
-
-| Layer | Technology | Purpose |
-|-------|------------|---------|
-| **Backend** | Python + aiohttp | Async web framework |
-| **AI/LLM** | OpenAI GPT-4o | Response generation |
-| **Voice** | Retell AI | Voice call handling & TTS |
-| **Database** | Supabase (PostgreSQL) | Conversation persistence |
-| **HTTP Client** | httpx | Async webhook requests |
-| **Frontend** | Vanilla HTML/CSS/JS | Chat UI |
-| **Voice SDK** | Retell Web Client | Browser voice calls |
-| **Workflows** | n8n | Automation & integrations |
-| **Hosting** | Railway (backend), Vercel (frontend) | Production deployment |
-
-## Core Features
-
-### 1. Multi-Channel Support
-- **Voice Calls**: Real-time voice conversations via Retell AI
-- **Web Chat**: Text-based chat with markdown support
-- **Shared Memory**: Same conversation history across all channels
-
-### 2. Multi-Domain Architecture
-Supports 6 industry configurations out of the box:
-
-| Domain | Use Case | Example Intents |
-|--------|----------|-----------------|
-| `igaming` | Casino/gaming support | withdrawal, bonus, verification |
-| `ecommerce` | E-commerce shops | order_status, return, cancel |
-| `healthcare` | Medical practices | book_appointment, prescription |
-| `fintech` | Banking/finance | balance, transaction, card |
-| `realestate` | Real estate agents | book_appointment, pricing |
-| `generic` | Demo/versatile | book_appointment, contact_info |
-
-### 3. Semantic Intent Detection (NEW)
-- **Hybrid detection**: Embeddings + keyword fallback
-- Uses OpenAI text-embedding-3-small for semantic matching
-- Configurable confidence thresholds per intent
-- More robust than keyword-only matching
-
-### 4. Context Window
-- Sends the last `HISTORY_LIMIT` (10) messages as context (sliding window)
-- Older messages stay in Supabase but are not sent to the LLM
-- No summarization yet: a cached rolling summary is a possible future feature
-
-### 5. Analytics & Metrics (NEW)
-- Track conversations, messages, response times
-- Intent detection analytics
-- Channel distribution metrics
-- Escalation and resolution rates
-- Real-time dashboard
-
-### 6. Admin Dashboard (NEW)
-- View analytics and metrics
-- Manage domain configurations
-- Update prompts and greetings without code changes
-- Create new domains on the fly
-
-### 7. Streaming Responses
-- Voice: Token-by-token streaming for natural speech
-- Chat: Full response delivery
-
-## Data Flow
-
-### Voice Call Flow
-```
-1. User clicks "Call" → Request microphone permission
-2. Frontend POST /create-call?customer_id={id}
-3. Backend calls Retell API → Returns access_token
-4. Frontend initializes Retell WebClient
-5. Retell establishes WebSocket to /llm-websocket/{call_id}
-6. Backend extracts metadata → Loads conversation history
-7. User speaks → Retell transcribes audio
-8. Backend receives response_required event
-9. Backend calls OpenAI GPT-4o with system prompt + history
-10. Backend streams tokens back to Retell
-11. Retell converts to speech → Plays audio
-12. Backend saves response to Supabase
-13. Intent detection triggers n8n webhooks (async)
+```powershell
+Copy-Item client-config-template.env .env   # then fill in your keys
 ```
 
-### Web Chat Flow
-```
-1. User types message in chat input
-2. Frontend POST /chat with {player_id, message}
-3. Backend saves user message to Supabase
-4. Backend loads chat history
-5. Backend calls OpenAI with system prompt + history
-6. Backend returns JSON response
-7. Frontend displays with markdown formatting
-8. Backend saves agent response to Supabase
-9. Intent detection triggers n8n webhooks (background)
-```
-
-## API Endpoints
-
-### Core Endpoints
-
-| Endpoint | Method | Purpose |
-|----------|--------|---------|
-| `/health` | GET | Health check |
-| `/create-call` | POST | Create Retell voice call |
-| `/chat` | POST | Send chat message |
-| `/llm-websocket/{call_id}` | WS | Live voice call handler |
-
-### Analytics API (NEW)
-
-| Endpoint | Method | Purpose |
-|----------|--------|---------|
-| `/api/analytics/stats` | GET | Get dashboard statistics |
-| `/api/analytics/conversations` | GET | List recent conversations |
-
-### Domain Management API (NEW)
-
-| Endpoint | Method | Purpose |
-|----------|--------|---------|
-| `/api/domains` | GET | List all domain configs |
-| `/api/domains` | POST | Create new domain |
-| `/api/domains` | PUT | Update domain config |
-
-## Getting Started
-
-### Prerequisites
-- Python 3.10+
-- API keys for: OpenAI, Retell AI, Supabase
-
-### 1. Clone & Setup Virtual Environment
-
-```bash
-# Windows (PowerShell)
-python -m venv venv
-.\venv\Scripts\Activate.ps1
-
-# macOS/Linux
-python -m venv venv
-source venv/bin/activate
-```
-
-### 2. Install Dependencies
-
-```bash
-pip install -r requirements.txt
-```
-
-### 3. Configure Environment Variables
-
-Create `.env` in the project root:
-
-```env
-OPENAI_API_KEY=sk-...
-RETELL_API_KEY=key_...
-SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_KEY=eyJ...
-DOMAIN=generic
-N8N_WEBHOOK_BASE=https://your-n8n.com/webhook  # Optional
-```
-
-### 4. Database Setup (Supabase)
-
-Run the migration in your Supabase SQL editor (`migrations/001_initial_schema.sql`):
-
-```sql
--- Conversation history
-CREATE TABLE IF NOT EXISTS player_sessions (
-  id SERIAL PRIMARY KEY,
-  player_id TEXT NOT NULL,
-  channel TEXT NOT NULL,
-  role TEXT NOT NULL,
-  message TEXT NOT NULL,
-  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-);
-
-CREATE INDEX IF NOT EXISTS idx_player_sessions_player_id ON player_sessions(player_id);
-CREATE INDEX IF NOT EXISTS idx_player_sessions_created_at ON player_sessions(created_at DESC);
-
--- Call ID to Customer ID mapping (for multi-instance support)
-CREATE TABLE IF NOT EXISTS call_mappings (
-  call_id TEXT PRIMARY KEY,
-  customer_id TEXT NOT NULL,
-  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-);
-
-CREATE INDEX IF NOT EXISTS idx_call_mappings_created_at ON call_mappings(created_at);
-```
-
-### 5. Run the Backend
-
-```bash
+```powershell
 python run.py
 ```
 
-Server starts on `http://localhost:8080`
+The server listens on `http://localhost:8080`. Check it with `GET /health`, which returns `{"status": "ok", ...}`. The port is fixed in `retell/server.py`. If another app already uses 8080, `localhost` may reach that app instead, so free the port first.
 
-**Endpoints:**
-- `GET /health` - Health check for monitoring
-- `POST /create-call` - Create voice call
-- `POST /chat` - Send chat message
-- `WS /llm-websocket/{call_id}` - Voice WebSocket
+> **Note:** `demo.html` and `widget.js` point at the deployed backend by default (`API_BASE` in `demo.html`, `data-api` on the widget script tag). To test against your local server, change those to `http://localhost:8080`.
 
-### 6. Run the Frontend
+### Database
 
-```bash
-python -m http.server 3000
+Run these in the Supabase SQL editor:
+
+1. [`migrations/001_initial_schema.sql`](migrations/001_initial_schema.sql) — conversation history and call mappings
+2. [`migrations/002_analytics_tables.sql`](migrations/002_analytics_tables.sql) — analytics and domain configs
+
+### Environment variables
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `OPENAI_API_KEY` | yes | Replies (gpt-4o) and semantic intents (text-embedding-3-small) |
+| `SUPABASE_URL`, `SUPABASE_KEY` | yes | History, call mappings, analytics. Without them the bot runs with no memory. |
+| `RETELL_API_KEY` | for voice | Creating web calls |
+| `RETELL_AGENT_ID` | for voice | Your Retell agent (has a default, but set your own) |
+| `DOMAIN` | no | Industry config; default `fmcg` |
+| `N8N_WEBHOOK_BASE` | no | Base URL for intent webhooks; no webhooks fire if unset |
+
+`CUSTOM_GREETING` and `CUSTOM_SYSTEM_PROMPT` in the template are **not read by the code yet**. Prompts and greetings live in [`retell/config.py`](retell/config.py).
+
+### Voice locally
+
+Retell must reach your WebSocket, so expose port 8080 with ngrok:
+
+```powershell
+Copy-Item ngrok.example.yml ngrok.yml; ngrok start --all --config ngrok.yml
 ```
 
-Open `http://localhost:3000/index.html`
+## Tests and evals
 
-## Deployment
-
-### Backend (Railway)
-
-1. Push to GitHub
-2. Create Railway project from repo
-3. Set environment variables:
-   - `OPENAI_API_KEY`
-   - `RETELL_API_KEY`
-   - `SUPABASE_URL`
-   - `SUPABASE_KEY`
-   - `DOMAIN`
-   - `RETELL_AGENT_ID` (optional, has default)
-4. Start command: `python run.py`
-
-### Frontend (Vercel)
-
-1. Update `index.html` URLs to production backend:
-```javascript
-const WEBHOOK_URL = 'https://your-railway-app.up.railway.app/chat';
-const VOICE_URL = 'https://your-railway-app.up.railway.app';
-```
-2. Deploy as static site to Vercel
-
-### Local Development with ngrok
-
-```bash
-ngrok start --all --config ngrok.yml
+```powershell
+python -m unittest discover -s tests
 ```
 
-This exposes:
-- `localhost:8080` → Backend (for Retell webhooks)
-- `localhost:5678` → n8n (for workflow testing)
+23 offline tests (no API keys needed): prompt building, webhook firing, keyword matching, the embedding cache, and the eval's scoring math.
 
-## n8n Workflow Templates
-
-| Workflow | Purpose | Trigger |
-|----------|---------|---------|
-| `ghl-integration.json` | Sync contacts to GoHighLevel CRM | contact_info intent |
-| `calendar-booking.json` | Book appointments via Google Calendar | book_appointment intent |
-| `escalation-workflow.json` | Route to human agents | escalate intent |
-| `twilio-sms.json` | Send SMS notifications | Various events |
-| `lead-gen-pipeline.json` | Automated B2B lead scraping | Scheduled daily |
-| `bonus-status-workflow.json` | Look up player bonuses (iGaming) | bonus intent |
-
-## Key Code Components
-
-### Module Structure
-
-```
-retell/
-├── config.py      # Configuration & domain settings
-│   ├── SYSTEM_PROMPTS      # System prompts per domain
-│   ├── DOMAIN_INTENTS      # Intent patterns per domain
-│   ├── DOMAIN_GREETINGS    # Greetings per domain
-│   ├── get_system_prompt() # Get prompt for current domain
-│   ├── get_intent_patterns()# Get intents for current domain
-│   └── get_greeting()      # Get greeting for current domain
-│
-├── db.py          # Database operations
-│   ├── get_customer_messages() # Load chat history
-│   ├── save_message()          # Persist message
-│   ├── store_call_mapping()    # Store call→customer mapping
-│   ├── get_call_mapping()      # Retrieve customer for call
-│   └── delete_call_mapping()   # Cleanup after call ends
-│
-├── llm.py         # OpenAI operations
-│   ├── generate_response()          # Non-streaming (chat)
-│   └── generate_response_streaming()# Streaming (voice)
-│
-├── intents.py     # n8n webhook trigger (detection is in embeddings.py)
-│   └── trigger_intent_webhook() # Fire one detected intent → webhook
-│
-└── server.py      # HTTP/WebSocket handlers
-    ├── health()       # GET /health
-    ├── create_call()  # POST /create-call
-    ├── chat()         # POST /chat
-    ├── llm_websocket()# WS /llm-websocket/{call_id}
-    ├── check_rate_limit()    # Rate limiting
-    ├── validate_customer_id()# Input validation
-    └── sanitize_message()    # XSS prevention
+```powershell
+python evals/intent_eval.py --domain fmcg --keyword-only
 ```
 
-## Configuration
+This scores intent detection offline. Drop `--keyword-only` to include semantic and hybrid detection (needs OpenAI credit; embeddings are cached in `evals/.cache/`). Use `--dataset fmcg_holdout` for the holdout set.
 
-### Adding a New Domain
+## n8n workflows
 
-1. Add system prompt to `SYSTEM_PROMPTS` dict
-2. Add intent patterns to `DOMAIN_INTENTS` dict
-3. Add greeting to `DOMAIN_GREETINGS` dict
-4. Set `DOMAIN=your_domain` in environment
+Import from [`n8n-workflows/`](n8n-workflows/):
 
-### Customizing Intent Detection
+| Workflow | Webhook path | Does |
+|---|---|---|
+| `escalation-workflow.json` | `/escalate` | Loads recent history, creates an escalation record, posts to Slack |
+| `calendar-booking.json` | `/book-appointment` | Books via Google Calendar |
+| `ghl-integration.json` | `/ghl-contact` | Syncs a contact to GoHighLevel |
+| `bonus-status-workflow.json` | `/bonus-status` | iGaming bonus lookup |
+| `twilio-sms.json` | `/send-sms`, `/missed-call` | SMS via Twilio |
+| `lead-gen-pipeline.json` | — (scheduled) | Daily lead scraping to Notion, with email |
 
-Edit `DOMAIN_INTENTS` in `server.py`:
+Intent configs reference 19 webhook paths, but only the 4 intent paths above have workflows. For `fmcg`, only `/escalate` does.
 
-```python
-"your_domain": {
-    "intent_name": {
-        "keywords": ["keyword1", "keyword2"],
-        "webhook": "/your-webhook-endpoint"
-    }
-}
-```
+## Deploy
 
-## Production Considerations
+- **Backend:** Railway, start command `python run.py`, with the environment variables above.
+- **Frontend:** any static host (`vercel.json` is included). Set `API_BASE` in `demo.html` to your backend URL.
 
-### Security (Implemented)
-- Store all API keys in environment variables
-- Never commit `.env` to version control
-- Use HTTPS in production
-- Rate limiting on `/chat` and `/create-call` (30 req/min per IP)
-- Input validation and sanitization
-- XSS prevention in frontend
+Step-by-step: [`.agents/workflows/deploy.md`](.agents/workflows/deploy.md).
 
-### Scalability
-- Call mappings stored in Supabase (multi-instance ready)
-- Shared HTTP client with connection pooling
-- For high traffic: Replace in-memory rate limiter with Redis
-- Consider async task queues for n8n webhooks
+## Known limitations
 
-### Monitoring (Implemented)
-- Structured logging with timestamps
-- Health check endpoint: `GET /health`
-- Track API latencies and error rates
+This is a working prototype, not production-ready yet. The main gaps, each verified in the code:
 
-## Admin Dashboard
+- **No knowledge retrieval:** answers come only from the system prompt.
+- **Actions are fire-and-forget:** the model never sees webhook results.
+- **No authentication:** the client picks its own customer ID; the admin and analytics APIs are open; CORS is `*`.
+- **In-memory rate limiting, synchronous database calls,** and an analytics dashboard that stays empty.
 
-Access the admin dashboard at `admin.html`:
+Each has a planned fix with tests and effort: **[docs/UPGRADE_PLAN.md](docs/UPGRADE_PLAN.md)**.
 
-```bash
-python -m http.server 3000
-# Open http://localhost:3000/admin.html
-```
+## Recording the demo
 
-**Features:**
-- **Dashboard**: View conversation metrics, channel distribution, top intents
-- **Conversations**: Browse and filter conversation history
-- **Domains**: Manage domain configurations without code changes
-- **Settings**: Configure API endpoint
+A 2-minute screen capture (for example [ScreenToGif](https://www.screentogif.com/) on Windows), saved as `docs/demo.gif`:
 
-**Database Setup:**
-Run the analytics migrations before using the dashboard:
+1. Chat: ask a product question, then a shipping question.
+2. Voice: start a call and ask the same question, showing that it remembers the chat.
+3. Say "I want to speak to a manager" and show the escalation arriving in n8n or Slack.
+4. Run the eval command and show the scores.
 
-```sql
--- Run migrations/002_analytics_tables.sql in Supabase
-```
+Then replace the note at the top with `![Demo](docs/demo.gif)`.
 
-## Sales & Embedding
+## Docs
 
-### Landing Page
-
-Sales-ready landing page at `landing.html`:
-- Hero section with live demo embed
-- Features, integrations, pricing sections
-- Mobile responsive
-- Ready to customize
-
-```bash
-# Preview locally
-python -m http.server 3000
-# Open http://localhost:3000/landing.html
-```
-
-### Embeddable Widget
-
-Drop-in chat widget for any website (`widget.js`):
-
-```html
-<!-- Add before </body> -->
-<script src="https://your-domain.com/widget.js"></script>
-```
-
-**Customization options:**
-
-```html
-<script src="https://your-domain.com/widget.js"
-  data-api="https://your-api.com"
-  data-position="right"
-  data-color="#6366f1"
-  data-title="Support"
-  data-greeting="Hi! How can I help?"
-></script>
-```
-
-| Attribute | Default | Description |
-|-----------|---------|-------------|
-| `data-api` | Omni API | Backend API URL |
-| `data-position` | `right` | `left` or `right` |
-| `data-color` | `#6366f1` | Primary color (hex) |
-| `data-title` | `Omni AI` | Header title |
-| `data-greeting` | `Hi! How can I help you today?` | Initial message |
-
-See `widget-demo.html` for a live example.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how it works
+- [docs/UPGRADE_PLAN.md](docs/UPGRADE_PLAN.md) — verified findings and the plan
+- [docs/LEARNING.md](docs/LEARNING.md) — concepts, interview questions, stories
 
 ## License
 
