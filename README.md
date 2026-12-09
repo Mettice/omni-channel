@@ -348,8 +348,8 @@ retell/
 │   ├── generate_response()          # Non-streaming (chat)
 │   └── generate_response_streaming()# Streaming (voice)
 │
-├── intents.py     # Intent detection
-│   └── detect_and_trigger_intents() # Match keywords → webhook
+├── intents.py     # n8n webhook trigger (detection is in embeddings.py)
+│   └── trigger_intent_webhook() # Fire one detected intent → webhook
 │
 └── server.py      # HTTP/WebSocket handlers
     ├── health()       # GET /health

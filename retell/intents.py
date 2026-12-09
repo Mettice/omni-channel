@@ -1,5 +1,8 @@
 """
-Intent detection and n8n webhook integration for Omni AI.
+n8n webhook integration for Omni AI.
+
+Detection lives in embeddings.detect_intents_hybrid; this module only fires
+the webhook for one already-detected intent.
 """
 import httpx
 
@@ -8,7 +11,6 @@ try:
         N8N_WEBHOOK_BASE,
         DOMAIN,
         WEBHOOK_TIMEOUT,
-        get_intent_patterns,
         logger
     )
 except ImportError:
@@ -16,58 +18,45 @@ except ImportError:
         N8N_WEBHOOK_BASE,
         DOMAIN,
         WEBHOOK_TIMEOUT,
-        get_intent_patterns,
         logger
     )
 
 
-async def detect_and_trigger_intents(
+async def trigger_intent_webhook(
     customer_id: str,
     message: str,
-    channel: str = "voice"
-) -> dict:
+    channel: str,
+    intent_name: str,
+    webhook_path: str
+) -> bool:
     """
-    Detect intents in message and trigger corresponding n8n webhooks.
+    POST one detected intent to its n8n webhook.
 
-    Args:
-        customer_id: Customer identifier
-        message: User message to analyze
-        channel: Channel type (voice/chat/web)
-
-    Returns:
-        Dict of triggered intents and their responses
+    Returns True only if n8n answered HTTP 200.
     """
     if not N8N_WEBHOOK_BASE:
-        return {}
+        return False
 
-    message_lower = message.lower()
-    triggered = {}
-    intent_patterns = get_intent_patterns()
-
-    for intent_name, config in intent_patterns.items():
-        if any(keyword in message_lower for keyword in config["keywords"]):
-            webhook_url = f"{N8N_WEBHOOK_BASE}{config['webhook']}"
-            try:
-                async with httpx.AsyncClient() as client:
-                    res = await client.post(
-                        webhook_url,
-                        json={
-                            "customer_id": customer_id,
-                            "message": message,
-                            "channel": channel,
-                            "intent": intent_name,
-                            "domain": DOMAIN
-                        },
-                        timeout=WEBHOOK_TIMEOUT
-                    )
-                    if res.status_code == 200:
-                        triggered[intent_name] = res.text
-                        logger.info(f"[{DOMAIN}] Triggered intent '{intent_name}' for customer {customer_id}")
-                    else:
-                        logger.warning(f"Webhook returned {res.status_code} for intent '{intent_name}'")
-            except httpx.TimeoutException:
-                logger.warning(f"Webhook timeout for intent '{intent_name}'")
-            except httpx.RequestError as e:
-                logger.error(f"Webhook error ({intent_name}): {e}")
-
-    return triggered
+    webhook_url = f"{N8N_WEBHOOK_BASE}{webhook_path}"
+    try:
+        async with httpx.AsyncClient() as client:
+            res = await client.post(
+                webhook_url,
+                json={
+                    "customer_id": customer_id,
+                    "message": message,
+                    "channel": channel,
+                    "intent": intent_name,
+                    "domain": DOMAIN
+                },
+                timeout=WEBHOOK_TIMEOUT
+            )
+        if res.status_code == 200:
+            logger.info(f"[{DOMAIN}] Triggered intent '{intent_name}' for customer {customer_id}")
+            return True
+        logger.warning(f"Webhook returned {res.status_code} for intent '{intent_name}'")
+    except httpx.TimeoutException:
+        logger.warning(f"Webhook timeout for intent '{intent_name}'")
+    except httpx.RequestError as e:
+        logger.error(f"Webhook error ({intent_name}): {e}")
+    return False

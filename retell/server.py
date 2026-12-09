@@ -17,7 +17,6 @@ try:
         RETELL_AGENT_ID,
         RETELL_API_KEY,
         STREAMING_CHUNK_DELAY,
-        N8N_WEBHOOK_BASE,
         VOICE_AGENTS,
         get_voice_agent,
         get_system_prompt,
@@ -36,7 +35,7 @@ try:
         generate_response_streaming,
         close_http_client
     )
-    from .intents import detect_and_trigger_intents
+    from .intents import trigger_intent_webhook
     from .embeddings import detect_intents_hybrid
     from .analytics import (
         start_conversation,
@@ -51,7 +50,6 @@ except ImportError:
         RETELL_AGENT_ID,
         RETELL_API_KEY,
         STREAMING_CHUNK_DELAY,
-        N8N_WEBHOOK_BASE,
         VOICE_AGENTS,
         get_voice_agent,
         get_system_prompt,
@@ -70,7 +68,7 @@ except ImportError:
         generate_response_streaming,
         close_http_client
     )
-    from intents import detect_and_trigger_intents
+    from intents import trigger_intent_webhook
     from embeddings import detect_intents_hybrid
     from analytics import (
         start_conversation,
@@ -465,12 +463,11 @@ async def _process_intents(customer_id: str, message: str, channel: str):
         detected_intents = await detect_intents_hybrid(message)
 
         for intent_name, confidence, webhook_path in detected_intents:
-            # Track the intent
-            track_intent(customer_id, intent_name, confidence, webhook_triggered=bool(N8N_WEBHOOK_BASE))
-
-            # Trigger n8n webhook if configured
-            if N8N_WEBHOOK_BASE:
-                await detect_and_trigger_intents(customer_id, message, channel)
+            # Fire this intent's own webhook once; record whether it actually succeeded
+            triggered = await trigger_intent_webhook(
+                customer_id, message, channel, intent_name, webhook_path
+            )
+            track_intent(customer_id, intent_name, confidence, webhook_triggered=triggered)
 
     except Exception as e:
         logger.error(f"Intent processing error: {e}")
