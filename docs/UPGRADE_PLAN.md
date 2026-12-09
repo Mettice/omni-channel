@@ -76,6 +76,8 @@ flowchart LR
 
 ### 3. Knowledge retrieval (RAG) with citations and "I don't know" — **L**
 
+> **Status (2026-12-09):** pgvector chosen; designed in [DESIGN_3_RAG.md](DESIGN_3_RAG.md), not built.
+
 - **What:** retrieve passages from the company's real documents and answer only from them, citing sources. If nothing relevant is found, reply "I don't know — let me connect you to a person" and trigger escalation.
 - **Why:** finding 1. Without it, the bot can only repeat its prompt, or make things up. Grounding is the core of a trustworthy support agent.
 - **How:**

@@ -1,0 +1,158 @@
+# Design 3: knowledge retrieval (RAG) with pgvector
+
+Status: **proposed, not built.** Plan item 3. Line numbers refer to commit `f3e2c06`.
+
+## 1. The problem
+
+The bot can only repeat its system prompt (finding 1).
+- The fmcg prompt is 1,348 characters (`config.py`, `get_system_prompt`). It lists *topics* (shipping, distributors, pricing) but no *facts*: no delivery times, minimum orders or return rules.
+- So a question like "how long does sea freight to Lagos take?" gets an invented answer, or a vague one.
+- Nothing tells us whether an answer was supported by anything.
+
+**Goal:** answer from the company's own documents, cite them, and say *"I don't know — let me connect you to a person"* when the documents don't cover the question.
+
+## 2. Decisions at a glance
+
+| Decision | Choice | Why |
+|---|---|---|
+| Vector store | **pgvector in your Supabase** | No new service; vectors sit next to the data; one SQL function does the search |
+| Embedding model | **Swappable.** Local `BAAI/bge-small-en-v1.5` via `fastembed` for dev, tests and evals; OpenAI `text-embedding-3-small` in production | Free and offline while OpenAI has no credit; no PyTorch (`fastembed` uses ONNX) |
+| Vector size | **384** for both | bge-small is 384 natively; OpenAI's 3-small can be shortened to 384 with its `dimensions` setting. One column and one index fit both |
+| Chunking | By markdown heading, about 300–500 tokens, small overlap | Sections are natural answer units; the heading path goes into each chunk for context |
+| Search | Vector top-k = 4, with a minimum similarity | Simple first version. Keyword/hybrid search comes later **only if** the eval shows misses (step 3-7) |
+| "I don't know" | Two gates: retrieval score, then the prompt rule | Cheap, predictable, and testable without an LLM |
+| Knowledge base | ~10 sample markdown docs for the fmcg demo company, **marked as sample content** | The company is fictional, so there are no real docs. You review them |
+
+## 3. How a question flows
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant S as Server (chat)
+  participant E as Embedder
+  participant P as Supabase (pgvector)
+  participant L as LLM
+  B->>S: POST /chat {message} + session token
+  par in parallel
+    S->>P: load history (last 10)
+  and
+    S->>E: embed(search query)
+    E-->>S: 384 numbers
+    S->>P: match_kb_chunks(vector, domain, k=4)
+    P-->>S: chunks + similarity
+  end
+  alt best similarity < threshold
+    S-->>B: "I don't know — let me connect you to a person." (no LLM call), grounded=false
+  else relevant chunks found
+    S->>L: system rules + numbered sources + history + message
+    L-->>S: answer with [1], [2]
+    S-->>B: {response, sources:[{n, title, source}], grounded:true}
+  end
+```
+
+- **Search query:** the latest user message plus the previous user message. This handles follow-ups like "and how long does *that* take?" cheaply. Asking an LLM to rewrite the query is better, but it adds a call; do that only if the eval shows follow-ups failing.
+- **Gate 1 (retrieval):** if no chunk reaches `KB_MIN_SIMILARITY`, reply "I don't know…" **without calling the LLM**. This is cheaper, can't hallucinate, and the decision is deterministic and testable.
+- **Gate 2 (prompt):** chunks may be related but not answer the exact question. The prompt says: answer **only** from the sources, cite them as `[n]`, otherwise use the exact don't-know sentence. The server detects that sentence and sets `grounded=false`.
+- **Escalation:** this design only *flags* `grounded=false`. Plan item 5 (handoff) turns it into an escalation.
+- **Voice:** the same retrieval runs, but citations aren't read aloud. The server strips `[n]`, and the prompt asks for "according to our shipping policy…" wording instead.
+
+## 4. Data model: `migrations/003_knowledge_base.sql`
+
+```sql
+create extension if not exists vector;
+
+create table kb_chunks (
+  id               bigserial primary key,
+  domain           text not null,            -- 'fmcg', 'ecommerce', ...
+  source           text not null,            -- 'shipping.md#sea-freight' (for citations)
+  title            text not null,            -- 'Shipping › Sea freight'
+  chunk_index      int  not null,
+  content          text not null,
+  content_hash     text not null,            -- skip re-embedding unchanged chunks
+  embedding_model  text not null,            -- never compare vectors across models
+  embedding        vector(384) not null,
+  created_at       timestamptz default now(),
+  unique (domain, source, chunk_index, embedding_model)
+);
+
+create index on kb_chunks using hnsw (embedding vector_cosine_ops);
+
+create function match_kb_chunks(query_embedding vector(384), p_domain text,
+                                p_model text, match_count int)
+returns table (source text, title text, content text, similarity float)
+language sql stable as $$
+  select source, title, content, 1 - (embedding <=> query_embedding)
+  from kb_chunks
+  where domain = p_domain and embedding_model = p_model
+  order by embedding <=> query_embedding
+  limit match_count;
+$$;
+
+alter table kb_chunks enable row level security;   -- no public policies: server-only
+```
+
+- **`embedding_model` column:** vectors from different models live in different spaces, so comparing them gives nonsense. Switching models means re-ingesting, and the filter makes mixing impossible.
+- **HNSW index:** an approximate nearest-neighbour index. Fast, with very slightly imperfect recall. At about 100 chunks a plain scan would be fine too, but this is the setup that scales.
+- **RLS on with no policies:** only the server's key can read the table. This also starts fixing the "no RLS" finding for new tables.
+
+## 5. Code layout
+
+| File | What |
+|---|---|
+| `docs/kb/fmcg/*.md` (new) | Sample knowledge base: shipping, distributor program, products, ordering, returns, sustainability, contact. Each file starts with "Sample content for the demo company" |
+| `retell/kb/chunker.py` (new) | `chunk_markdown(text, source) -> list[Chunk]`. Pure function, no I/O |
+| `retell/kb/embedder.py` (new) | `Embedder` interface with `LocalEmbedder` (fastembed), `OpenAIEmbedder` (`dimensions=384`) and `FakeEmbedder` (deterministic, for tests). Chosen by `KB_EMBEDDER=local\|openai` |
+| `retell/kb/retriever.py` (new) | `retrieve(query, domain, k) -> list[Passage]`; calls the SQL function through `asyncio.to_thread`, so the sync Supabase client doesn't block the server (finding 8) |
+| `retell/kb/prompting.py` (new) | Builds the numbered sources block plus rules; detects the don't-know sentence; strips citations for voice |
+| `scripts/ingest_kb.py` (new) | Reads `docs/kb/<domain>/`, chunks, embeds, upserts. Skips unchanged chunks (hash) and deletes chunks of removed docs. Safe to re-run |
+| `retell/server.py` | `chat()` and the voice handler call the retriever; chat returns `sources` and `grounded` |
+| `demo.html`, `widget.js` | Show sources under the answer |
+| `evals/retrieval_eval.py` (new) | hit@k and MRR on `evals/kb/fmcg_questions.jsonl`; threshold sweep |
+
+## 6. How we'll know it works (evals before tuning)
+
+I'll write the eval questions **before** tuning anything, with a held-out split, the same method that worked for intents.
+
+- **`evals/kb/fmcg_questions.jsonl`**, about 40 questions:
+  - **answerable:** with the source section that answers them;
+  - **unanswerable:** plausible questions the KB doesn't cover, such as "do you ship to Antarctica?" or a CEO's salary;
+  - **follow-ups:** they depend on the previous turn.
+- **Retrieval metrics:** hit@4 (is the right section in the top 4?), MRR (how high it ranks), and for unanswerable questions the share correctly falling below the threshold.
+- **`KB_MIN_SIMILARITY`** is picked from a threshold sweep on the tuning split, then reported on the held-out split. Never hand-picked.
+- **This runs fully offline** with the local embedder (once its model is downloaded). Answer quality (grounding, citation correctness) needs an LLM, so it belongs to plan item 6.
+
+## 7. Trade-offs to defend
+
+| Choice | Gain | Cost |
+|---|---|---|
+| Retrieval gate skips the LLM | Cheap, no hallucination, testable | A badly tuned threshold refuses answerable questions: that's what the sweep is for |
+| Local embeddings in dev | Free, offline, deterministic evals | Production uses a different model, so **the threshold must be re-tuned for OpenAI** before going live |
+| 384 dimensions | One schema for both models | Slightly lower quality than OpenAI's full 1536 (small for short support docs; measurable later) |
+| Vector-only search first | Simple | Can miss exact terms (SKUs, product codes). Hybrid (Postgres full-text + RRF) is step 3-7, if the eval shows it |
+| Previous-message query | No extra LLM call | Weaker than LLM query rewriting on long follow-ups |
+| Retrieved text in the prompt | Grounded answers | Docs could carry prompt injection. Our own KB is low risk, but sources are wrapped in clear delimiters and treated as data |
+
+## 8. Build order (one commit each, tests first)
+
+| Step | What | Needs from you | Effort |
+|---|---|---|---|
+| 3-1 | Sample KB docs + chunker + tests | Review the sample docs | S |
+| 3-2 | Embedder interface: fake + local + OpenAI | OK to add `fastembed` and download the bge-small model (~130 MB, once, from Hugging Face) | S |
+| 3-3 | Migration 003 + ingest script | Run the migration in Supabase (or tell me to, through the Supabase connector) | S |
+| 3-4 | Retriever + eval questions + retrieval eval + threshold sweep | — | M |
+| 3-5 | Chat: sources in prompt, citations, don't-know gate, `sources` in response | — | M |
+| 3-6 | Voice: same retrieval, citations stripped, retrieval in parallel with history | — | S |
+| 3-7 | *Only if eval shows misses:* hybrid search | — | M |
+
+Steps 3-1 to 3-4 need no OpenAI credit. Steps 3-5 and 3-6 are unit-tested with fakes. **A real answer check needs an LLM**, so that waits for credit (or a stub for the demo).
+
+## 9. Not in scope
+
+- Uploading documents through the admin page (ingestion is a script for now).
+- PDFs and web crawling: markdown only.
+- Per-tenant knowledge beyond the `domain` column.
+- Answer-quality evals (LLM-as-judge): plan item 6.
+
+## Before building: rotate the Supabase key
+
+The Supabase anon key is still in git history (audit, item 1). This design adds a new table, so rotate the key first.
