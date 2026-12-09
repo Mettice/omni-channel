@@ -1,0 +1,219 @@
+# Architecture
+
+How Omni AI works today, traced from the code. Line numbers refer to commit `d583c41`.
+
+## 1. Overview
+
+- **What:** an AI customer-support agent that answers by **web chat** and **voice calls**.
+- **For whom:** small businesses in one industry ("domain") at a time. The default domain is `fmcg`; others are `ecommerce`, `igaming`, `healthcare`, `fintech`, `realestate` and `generic`.
+- **Channels:** a full chat/voice page (`demo.html`), an embeddable chat widget (`widget.js`), and browser voice calls through Retell AI.
+- **Memory:** both channels share one conversation history per customer ID, stored in Supabase.
+- **Actions:** when it detects what the customer wants (an "intent"), it calls an n8n workflow by webhook, for example escalation to a human via Slack.
+
+## 2. Components
+
+```mermaid
+flowchart TB
+  subgraph Browser
+    DEMO[demo.html<br/>chat + voice page]
+    WID[widget.js<br/>embeddable chat]
+    ADM[admin.html<br/>dashboard, demo only]
+    LAND[index.html<br/>landing page]
+  end
+
+  subgraph Server["retell/server.py (aiohttp, port 8080, deployed on Railway)"]
+    CHAT["POST /chat → chat()"]
+    CALL["POST /create-call → create_call()"]
+    WS["WS /llm-websocket/{call_id} → llm_websocket()"]
+    API["/api/analytics/*, /api/domains, /api/voices"]
+    PI["_process_intents() (background task)"]
+  end
+
+  CFG[config.py<br/>env, prompts, keywords, greetings]
+  LLM[llm.py<br/>OpenAI gpt-4o, normal + streaming]
+  DB[db.py<br/>Supabase history + call mappings]
+  EMB[embeddings.py<br/>hybrid intent detection]
+  INT[intents.py<br/>fires one n8n webhook]
+  ANA[analytics.py<br/>metrics, partly in memory]
+  SUM["summarization.py<br/>REMOVED in c64176b (never ran)"]:::gone
+
+  OAI[(OpenAI API)]
+  SB[(Supabase Postgres<br/>migrations/001, 002)]
+  RT[Retell AI<br/>speech-to-text, text-to-speech]
+  N8N[n8n<br/>n8n-workflows/*.json]
+
+  DEMO & WID --> CHAT
+  DEMO --> CALL --> RT
+  RT <--> WS
+  ADM --> API
+  CHAT & WS --> LLM --> OAI
+  CHAT & WS --> DB --> SB
+  CHAT & WS --> ANA --> SB
+  CHAT & WS -. asyncio.create_task .-> PI
+  PI --> EMB --> OAI
+  PI --> INT --> N8N
+  API --> SB
+  CFG -.-> CHAT & WS & EMB & INT & LLM & DB
+
+  classDef gone stroke-dasharray: 5 5,opacity:0.5
+```
+
+| File | Job |
+|---|---|
+| `retell/server.py` | HTTP and WebSocket routes, validation, rate limiting, CORS, static files |
+| `retell/llm.py` | Calls OpenAI chat completions; streaming version sends tokens straight to Retell |
+| `retell/db.py` | Reads/writes `player_sessions` and `call_mappings` in Supabase |
+| `retell/embeddings.py` | Intent detection: semantic (embeddings) plus keyword matching |
+| `retell/intents.py` | Posts one detected intent to its n8n webhook |
+| `retell/analytics.py` | Message/intent metrics to Supabase; active conversations in memory |
+| `retell/config.py` | Loads `.env`; per-domain system prompts, keyword intents, greetings, voices |
+| `widget.js` | Floating chat bubble for any website; random session ID in `localStorage` |
+| `admin.html` | Dashboard for analytics and domain configs (demo only) |
+| `n8n-workflows/` | 6 importable workflows: escalation, calendar booking, GHL CRM, Twilio SMS, bonus lookup, lead-gen |
+| `migrations/` | SQL to create the Supabase tables |
+
+## 3. Request traces
+
+### 3a. One web chat message — `chat()` at `retell/server.py:395`
+
+1. **Rate limit** by client IP, 30 requests per minute, in memory (`server.py:89`, `:401`).
+2. **Parse and validate** JSON. `player_id` must match `^[a-zA-Z0-9_-]{1,100}$`; message max 2,000 characters (`:414-422`).
+3. **Sanitize**: strip control characters (`:137`, `:424`).
+4. **Start metrics** for this customer (`start_conversation`, `:428`).
+5. **Load history**: last 10 messages for this `player_id` from Supabase (`:432`, `db.py:44`).
+6. **Save the user message** (`:434`). Done *after* loading, so it isn't sent twice (fixed in `225ea94`).
+7. **Call the LLM** with `system prompt + history + user message` (`:438`, `llm.py:43`). gpt-4o, max 150 tokens.
+8. **Save the reply** and record response time (`:450-451`).
+9. **Start intent detection in the background** (`asyncio.create_task`, `:454`). The reply does not wait for it.
+10. **Return** `{"response": ...}` (`:456`).
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant B as Browser (demo.html / widget.js)
+  participant S as chat() server.py
+  participant DB as Supabase
+  participant L as OpenAI gpt-4o
+  participant I as _process_intents (background)
+  participant N as n8n
+
+  B->>S: POST /chat {player_id, message}
+  S->>S: rate limit, validate, sanitize
+  S->>DB: get last 10 messages (player_sessions)
+  S->>DB: insert user message
+  S->>L: system + history + message
+  L-->>S: reply (≤150 tokens)
+  S->>DB: insert agent reply + metrics
+  S-)I: create_task(message)
+  S-->>B: {"response": reply}
+  I->>L: embed message (semantic intents)
+  I->>N: POST /<webhook> per detected intent
+  Note over I,N: result is logged + tracked,<br/>never shown to the model or user
+```
+
+### 3b. One voice turn — `llm_websocket()` at `retell/server.py:502`
+
+Before the call: the browser calls `POST /create-call?customer_id=…` (`:311`). The server asks Retell for a web call, stores `call_id → customer_id` in `call_mappings` (`:383`), and returns an access token. The browser starts the call with the Retell SDK. Retell then opens a WebSocket to `/llm-websocket/{call_id}`.
+
+Inside the WebSocket loop:
+
+1. **`call_details`** (`:535`): read `customer_id` from the call metadata; load history.
+2. **`ping_pong`** (`:554`): reply to keep-alive.
+3. **`update_only`** (`:562`): transcript update, ignore.
+4. **`response_required`** (`:566`): the user finished speaking.
+   - No user text yet → stream the greeting word by word (`:586`, `stream_text_to_retell` at `:478`).
+   - Otherwise: load history, save the user's words, call OpenAI **with streaming** (`:614`, `llm.py:100`). Each token is sent to Retell as it arrives, so speech can start early.
+   - Save the full reply, then start background intent detection (`:628`).
+5. **Call ends**: delete the call mapping (`:641`).
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant U as Caller (browser mic)
+  participant R as Retell AI
+  participant S as llm_websocket() server.py
+  participant DB as Supabase
+  participant L as OpenAI gpt-4o (stream)
+  participant I as _process_intents (background)
+
+  U->>R: speaks
+  R->>S: call_details {metadata.customer_id}
+  S->>DB: load history
+  R->>S: response_required {transcript, response_id}
+  S->>DB: load last 10 messages, insert user words
+  S->>L: system + history + words (stream=True)
+  loop each token
+    L-->>S: token
+    S-->>R: {response_id, content, content_complete:false}
+  end
+  S-->>R: {content_complete:true}
+  R-->>U: speaks reply (text-to-speech)
+  S->>DB: insert agent reply
+  S-)I: create_task(words)
+```
+
+**One thing to notice:** the streaming call is awaited inside the `async for msg in ws` loop. While a reply is streaming, the server can't read the next Retell event. So if the caller interrupts (barge-in), the old answer keeps streaming until it's done.
+
+## 4. Data model
+
+There is no row-level security (RLS), no foreign keys and no retention policy in either migration.
+
+### `migrations/001_initial_schema.sql`
+
+| Table | Purpose | Key columns | Notes |
+|---|---|---|---|
+| `player_sessions` | Every chat/voice message | `player_id`, `channel` (`web`/`voice`), `role` (`user`/`agent`), `message`, `created_at` | The name comes from the first (iGaming) version; it holds all customers. Indexed on `player_id` and `created_at DESC` so "last 10 for this customer" is fast. |
+| `call_mappings` | Links a Retell `call_id` to a `customer_id` | `call_id` (primary key), `customer_id`, `created_at` | Replaces an old in-memory dict so any server instance can look it up. Deleted when the call ends. Cleanup of stale rows is commented out. |
+
+### `migrations/002_analytics_tables.sql`
+
+| Table | Purpose | Written by | Read by |
+|---|---|---|---|
+| `analytics_messages` | One row per message: response time, intent, domain | `track_message` (`analytics.py:69`) on every message | nothing yet |
+| `analytics_conversations` | One row per finished conversation | `end_conversation` (`analytics.py:127`) — **never called**, so this table stays empty | admin dashboard stats and list |
+| `analytics_intents` | One row per detected intent, with `webhook_triggered` (now the real result, since `0af1791`) | `track_intent` | nothing yet |
+| `domain_configs` | Prompt, greeting, colours per domain; seeded with 6 domains | admin `/api/domains` POST/PUT | admin list only. **The bot does not read it**: prompts come from `config.py`. |
+| `analytics_daily_stats` + `aggregate_daily_stats()` | Daily roll-up for fast dashboards | the SQL function, if scheduled with a cron job | nothing in the app |
+
+The n8n escalation workflow also writes to an `escalations` table that no migration creates.
+
+## 5. Intent detection and n8n webhooks
+
+```mermaid
+flowchart LR
+  M[user message] --> SEM["semantic: detect_intent_semantic<br/>embeddings.py:421"]
+  M --> KW["keyword: word-start regex<br/>embeddings.py:497"]
+  SEM -->|"best intent with cosine ≥ its threshold"| H[detected list]
+  KW -->|"every intent with a keyword hit<br/>(skips ones semantic found)"| H
+  H --> LOOP["_process_intents, server.py:459"]
+  LOOP -->|one POST per intent| WH["trigger_intent_webhook<br/>intents.py:25"]
+  WH --> N8N[N8N_WEBHOOK_BASE + path]
+  LOOP --> T[track_intent → analytics_intents]
+```
+
+**Semantic.** Each intent has 5–7 example phrases (`INTENT_EXAMPLES`, `embeddings.py:24`). They're embedded once with `text-embedding-3-small` and averaged into one "centroid" vector per intent (`compute_intent_embeddings`, `:384`). The centroids are cached only if every intent succeeded (fixed in `1acf4d7`). For each message: embed it, compute cosine similarity to every centroid, and keep the single best intent above that intent's threshold (0.74–0.80). A domain with no examples (fmcg) skips semantic detection (`e86e935`).
+
+**Keyword.** Each domain has keyword lists (`DOMAIN_INTENTS`, `config.py:163`). Since `e346d08` a keyword must match at the **start** of a word (`\bship` matches "shipping", not "relationship"). Keyword hits get a fixed confidence of 0.5.
+
+**Webhooks.** For each detected intent, `trigger_intent_webhook` POSTs `{customer_id, message, channel, intent, domain}` to `N8N_WEBHOOK_BASE + path` with a 5-second timeout. It returns `True` only on HTTP 200. There is no retry, no queue and no idempotency key.
+
+**Coverage gap.** The config uses 19 webhook paths. Only 4 have a matching workflow in `n8n-workflows/`: `/escalate`, `/book-appointment`, `/bonus-status`, `/ghl-contact`. For the default fmcg domain, only `/escalate` exists.
+
+**Measured quality** (keyword only; `python evals/intent_eval.py --keyword-only`):
+
+| Dataset | Precision | Recall | False triggers |
+|---|---|---|---|
+| fmcg (44) | 0.81 | 0.61 | 10% |
+| fmcg holdout (21) | 0.83 | 0.71 | 14% |
+| ecommerce (50) | 0.88 | 0.38 | 7% |
+| ecommerce holdout (21) | 0.91 | 0.67 | 17% |
+
+The semantic baseline is not measured yet (the OpenAI account has no credit).
+
+## 6. Context management
+
+**Today: a sliding window.** `get_customer_messages` returns the last `HISTORY_LIMIT = 10` messages (`config.py:16`, `db.py:44`). Older messages stay in Supabase but are never sent to the model. Worst case, 10 messages is about 3,250 estimated tokens, well within gpt-4o's context.
+
+**What `smart_context_management` was, and why it's gone.** `summarization.py` tried to summarize older history with gpt-4o-mini when the history passed 4,000 estimated tokens and 20 messages. With a 10-message window, neither condition could ever be met, so it never ran. If it had run, it would have made an extra LLM call on every turn, because the summary was never stored. Its fallback also kept a raw message as if it were a summary. It was removed in `c64176b`.
+
+**If long memory is needed later:** store a rolling summary per customer in the database, and update it in the background after each reply. Then the prompt is `system + stored summary + last N messages`, with no extra latency.
