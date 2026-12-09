@@ -5,6 +5,7 @@ Main entry point for the aiohttp server with HTTP and WebSocket endpoints.
 """
 import json
 import asyncio
+import hmac
 import re
 import sys
 import time
@@ -16,6 +17,7 @@ import aiohttp
 # Support both package and direct execution
 try:
     from .config import (
+        ADMIN_API_KEY,
         ALLOWED_ORIGINS,
         RETELL_AGENT_ID,
         RETELL_API_KEY,
@@ -50,6 +52,7 @@ try:
     )
 except ImportError:
     from config import (
+        ADMIN_API_KEY,
         ALLOWED_ORIGINS,
         RETELL_AGENT_ID,
         RETELL_API_KEY,
@@ -148,9 +151,30 @@ def sanitize_message(message: str) -> str:
 def _corsify(resp: web.StreamResponse) -> web.StreamResponse:
     """Add CORS headers to response."""
     resp.headers["Access-Control-Allow-Origin"] = "*"
-    resp.headers["Access-Control-Allow-Methods"] = "POST, GET, OPTIONS"
+    resp.headers["Access-Control-Allow-Methods"] = "POST, GET, PUT, OPTIONS"
     resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
     return resp
+
+
+ADMIN_PATH_PREFIXES = ("/api/analytics/", "/api/domains")
+
+
+@web.middleware
+async def _require_admin_key(request: web.Request, handler):
+    """
+    Admin APIs need "Authorization: Bearer <ADMIN_API_KEY>".
+    No key configured -> closed (503), never open. Preflights pass so the
+    browser can send the real request with the header.
+    """
+    if request.method == "OPTIONS" or not request.path.startswith(ADMIN_PATH_PREFIXES):
+        return await handler(request)
+    if not ADMIN_API_KEY:
+        return _corsify(web.json_response({"error": "Admin API is not configured"}, status=503))
+    sent = request.headers.get("Authorization", "")
+    # compare_digest takes the same time whether the first or last character differs
+    if not hmac.compare_digest(sent.encode(), f"Bearer {ADMIN_API_KEY}".encode()):
+        return _corsify(web.json_response({"error": "Unauthorized"}, status=401))
+    return await handler(request)
 
 
 async def _apply_cors_allow_list(request: web.Request, resp: web.StreamResponse) -> None:
@@ -679,7 +703,7 @@ async def on_shutdown(app):
 
 def create_app() -> web.Application:
     """Create and configure the aiohttp application."""
-    app = web.Application()
+    app = web.Application(middlewares=[_require_admin_key])
     app.on_response_prepare.append(_apply_cors_allow_list)
 
     # Core routes

@@ -78,6 +78,7 @@ Run these in the Supabase SQL editor:
 | `RETELL_AGENT_ID` | for voice | Your Retell agent (has a default, but set your own) |
 | `DOMAIN` | no | Industry config; default `fmcg` |
 | `N8N_WEBHOOK_BASE` | no | Base URL for intent webhooks; no webhooks fire if unset |
+| `ADMIN_API_KEY` | for admin | Bearer key for `/api/analytics/*` and `/api/domains`. Unset = those APIs return 503. Enter it in `admin.html` → Settings |
 | `ALLOWED_ORIGINS` | recommended | Comma-separated browser origins allowed to call the API. Unset = any origin (`*`) |
 
 `CUSTOM_GREETING` and `CUSTOM_SYSTEM_PROMPT` in the template are **not read by the code yet**. Prompts and greetings live in [`retell/config.py`](retell/config.py).
@@ -132,7 +133,7 @@ This is a working prototype, not production-ready yet. The main gaps, each verif
 
 - **No knowledge retrieval:** answers come only from the system prompt.
 - **Actions are fire-and-forget:** the model never sees webhook results.
-- **No authentication:** the client picks its own customer ID; the admin and analytics APIs are open; CORS is `*`.
+- **No customer authentication:** the client picks its own customer ID, and the voice WebSocket has no auth. (The admin APIs need `ADMIN_API_KEY`, and CORS can be limited with `ALLOWED_ORIGINS`.)
 - **In-memory rate limiting, synchronous database calls,** and an analytics dashboard that stays empty.
 
 Each has a planned fix with tests and effort: **[docs/UPGRADE_PLAN.md](docs/UPGRADE_PLAN.md)**.

@@ -818,6 +818,10 @@
             <input type="text" id="settingApiUrl" value="https://omni-channel-production-54be.up.railway.app">
           </div>
           <div class="form-field">
+            <label>Admin API Key</label>
+            <input type="password" id="settingAdminKey" autocomplete="off" placeholder="Value of ADMIN_API_KEY on the server">
+          </div>
+          <div class="form-field">
             <label>Current Domain</label>
             <input type="text" id="settingDomain" value="generic" readonly>
           </div>
@@ -867,6 +871,26 @@
     // Configuration - point to the Omni AI backend API
     const DEFAULT_API = 'https://omni-channel-production-54be.up.railway.app';
     let API_BASE = localStorage.getItem('omni_api_url') || DEFAULT_API;
+    // Kept in sessionStorage: cleared when the tab closes
+    let ADMIN_KEY = sessionStorage.getItem('omni_admin_key') || '';
+    let authWarned = false;
+
+    // Every admin API call goes through here: adds the key and
+    // throws on any non-2xx status so callers never treat a 401 as success.
+    async function adminFetch(url, options = {}) {
+      const headers = { ...(options.headers || {}), Authorization: `Bearer ${ADMIN_KEY}` };
+      const res = await fetch(url, { ...options, headers });
+      if (res.status === 401 || res.status === 503) {
+        if (!authWarned) {
+          authWarned = true;
+          alert(res.status === 401
+            ? 'Admin key missing or wrong. Set it in Settings.'
+            : 'Admin API is not configured on the server (ADMIN_API_KEY).');
+        }
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res;
+    }
     let USE_DEMO_DATA = true; // Set to false when API is ready
 
     // Demo Data
@@ -939,7 +963,7 @@
       // Try API first, fallback to demo data
       if (!USE_DEMO_DATA) {
         try {
-          const res = await fetch(`${API_BASE}/api/analytics/stats?days=${days}`);
+          const res = await adminFetch(`${API_BASE}/api/analytics/stats?days=${days}`);
           data = await res.json();
         } catch (error) {
           console.log('API unavailable, using demo data');
@@ -999,7 +1023,7 @@
           const url = channel
             ? `${API_BASE}/api/analytics/conversations?channel=${channel}`
             : `${API_BASE}/api/analytics/conversations`;
-          const res = await fetch(url);
+          const res = await adminFetch(url);
           data = await res.json();
         } catch (error) {
           console.log('API unavailable, using demo data');
@@ -1056,7 +1080,7 @@
       // Try API first, fallback to demo data
       if (!USE_DEMO_DATA) {
         try {
-          const res = await fetch(`${API_BASE}/api/domains`);
+          const res = await adminFetch(`${API_BASE}/api/domains`);
           data = await res.json();
         } catch (error) {
           console.log('API unavailable, using demo data');
@@ -1107,7 +1131,7 @@
       const greeting = document.getElementById(`greeting-${domainId}`).value;
 
       try {
-        await fetch(`${API_BASE}/api/domains`, {
+        await adminFetch(`${API_BASE}/api/domains`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1149,7 +1173,7 @@
       }
 
       try {
-        await fetch(`${API_BASE}/api/domains`, {
+        await adminFetch(`${API_BASE}/api/domains`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1175,6 +1199,9 @@
       const apiUrl = document.getElementById('settingApiUrl').value;
       localStorage.setItem('omni_api_url', apiUrl);
       API_BASE = apiUrl;
+      ADMIN_KEY = document.getElementById('settingAdminKey').value.trim();
+      sessionStorage.setItem('omni_admin_key', ADMIN_KEY);
+      authWarned = false;
       alert('Settings saved!');
     }
 

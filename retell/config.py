@@ -63,6 +63,9 @@ RETELL_API_KEY = os.environ.get("RETELL_API_KEY", "")
 N8N_WEBHOOK_BASE = os.environ.get("N8N_WEBHOOK_BASE", "")
 # Browser origins allowed to call the API, comma-separated
 # (e.g. "https://myshop.com,https://omni-demo.vercel.app"). Empty = "*" (open).
+# Shared secret for the admin APIs (/api/analytics/*, /api/domains).
+# Empty = those APIs are closed (503), not open.
+ADMIN_API_KEY = os.environ.get("ADMIN_API_KEY", "")
 ALLOWED_ORIGINS = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()]
 DOMAIN = os.environ.get("DOMAIN", "fmcg")
 
