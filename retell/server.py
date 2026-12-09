@@ -127,17 +127,6 @@ VALID_ID_PATTERN = re.compile(r'^[a-zA-Z0-9_-]{1,100}$')
 MAX_MESSAGE_LENGTH = 2000
 
 
-def validate_customer_id(customer_id: str) -> tuple[bool, str]:
-    """Validate customer ID format. Returns (is_valid, error_message)."""
-    if not customer_id:
-        return False, "customer_id is required"
-    if not isinstance(customer_id, str):
-        return False, "customer_id must be a string"
-    if not VALID_ID_PATTERN.match(customer_id):
-        return False, "customer_id contains invalid characters"
-    return True, ""
-
-
 def validate_message(message: str) -> tuple[bool, str]:
     """Validate message format. Returns (is_valid, error_message)."""
     if not message:
@@ -381,6 +370,20 @@ def _bearer_token(request: web.Request) -> str:
     return auth[7:].strip() if auth.startswith("Bearer ") else ""
 
 
+def _session_customer(request: web.Request) -> tuple[str, web.Response | None]:
+    """
+    The customer ID from the request's signed session token, and nothing else.
+    Returns (customer_id, None), or ("", error response) to send back as-is.
+    """
+    if not SESSION_SECRET:
+        return "", _corsify(web.json_response({"error": "Sessions are not configured"}, status=503))
+    customer_id = sessions.verify_token(_bearer_token(request), SESSION_SECRET)
+    if not customer_id:
+        # Frontends react to 401 by calling POST /session once and retrying
+        return "", _corsify(web.json_response({"error": "Invalid or expired session"}, status=401))
+    return customer_id, None
+
+
 async def create_session(request: web.Request) -> web.StreamResponse:
     """
     Issue a signed session token. With a valid token, renew it for the SAME
@@ -421,17 +424,16 @@ async def create_call(request: web.Request) -> web.StreamResponse:
             status=429
         ))
 
+    # Customer comes from the signed token only; ?customer_id= is ignored
+    customer_id, error_resp = _session_customer(request)
+    if error_resp:
+        return error_resp
+
     if not RETELL_API_KEY:
         return _corsify(web.json_response(
             {"error": "RETELL_API_KEY is not configured"},
             status=500
         ))
-
-    # Get and validate customer_id
-    customer_id = request.query.get("customer_id", "unknown")
-    is_valid, error = validate_customer_id(customer_id)
-    if not is_valid:
-        return _corsify(web.json_response({"error": error}, status=400))
 
     # Get voice selection (optional). Defaults to Cimo (US English).
     voice_id = request.query.get("voice_id", "cimo")
@@ -501,16 +503,15 @@ async def chat(request: web.Request) -> web.StreamResponse:
             status=429
         ))
 
+    # Customer comes from the signed token only; a 'player_id' in the body is ignored
+    customer_id, error_resp = _session_customer(request)
+    if error_resp:
+        return error_resp
+
     try:
         payload = await request.json()
     except Exception:
         return _corsify(web.json_response({"error": "Invalid JSON body"}, status=400))
-
-    # Validate inputs
-    customer_id = payload.get("player_id")  # Keep 'player_id' for API compatibility
-    is_valid, error = validate_customer_id(customer_id)
-    if not is_valid:
-        return _corsify(web.json_response({"error": error}, status=400))
 
     message = payload.get("message", "")
     is_valid, error = validate_message(message)

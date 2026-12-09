@@ -17,13 +17,15 @@ for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "
 
 from aiohttp.test_utils import make_mocked_request  # noqa: E402
 
-from retell import db, server  # noqa: E402
+from retell import db, server, sessions  # noqa: E402
 
 SECRET = "sk-internal-detail-12345"
+SESSION_SECRET = "test-session-secret"
+AUTH = {"Authorization": "Bearer " + sessions.sign_token("c_" + "U" * 22, SESSION_SECRET, ttl=3600)[0]}
 
 
 def json_request(path, body, method="POST"):
-    req = make_mocked_request(method, path, headers={"Content-Type": "application/json"})
+    req = make_mocked_request(method, path, headers={"Content-Type": "application/json", **AUTH})
 
     async def _json():
         return body
@@ -35,6 +37,7 @@ def json_request(path, body, method="POST"):
 class ErrorResponseTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self._orig = {}
+        self.patch(server, "SESSION_SECRET", SESSION_SECRET)
 
     def patch(self, obj, name, value):
         self._orig[(obj, name)] = getattr(obj, name)
@@ -102,7 +105,7 @@ class ErrorResponseTest(unittest.IsolatedAsyncioTestCase):
         self.patch(server.aiohttp, "ClientSession", FakeSession)
 
         with self.assertLogs("omni", level="ERROR"):
-            resp = await server.create_call(make_mocked_request("POST", "/create-call?customer_id=u1"))
+            resp = await server.create_call(make_mocked_request("POST", "/create-call", headers=AUTH))
 
         self.assert_generic(resp, 502)
         self.assertNotIn("Invalid API key", resp.text)

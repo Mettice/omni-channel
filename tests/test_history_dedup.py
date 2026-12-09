@@ -21,7 +21,10 @@ for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "
 from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import make_mocked_request  # noqa: E402
 
-from retell import server  # noqa: E402
+from retell import server, sessions  # noqa: E402
+
+TEST_SECRET = "test-session-secret"
+TOKEN = sessions.sign_token("c_" + "U" * 22, TEST_SECRET, ttl=3600)[0]
 
 
 class FakeDB:
@@ -75,6 +78,7 @@ class HistoryDedupTest(unittest.IsolatedAsyncioTestCase):
         self.captured = {}
         self._orig = {}
         patches = {
+            "SESSION_SECRET": TEST_SECRET,
             "save_message": self.db.save,
             "get_customer_messages": self.db.load,
             "start_conversation": lambda *a, **k: None,
@@ -103,7 +107,8 @@ class HistoryDedupTest(unittest.IsolatedAsyncioTestCase):
         self._orig["generate_response"] = server.generate_response
         server.generate_response = fake_llm
 
-        req = make_mocked_request("POST", "/chat", headers={"Content-Type": "application/json"})
+        req = make_mocked_request("POST", "/chat", headers={
+            "Content-Type": "application/json", "Authorization": f"Bearer {TOKEN}"})
 
         async def body():
             return {"player_id": "u1", "message": "where is my order"}
@@ -130,7 +135,8 @@ class HistoryDedupTest(unittest.IsolatedAsyncioTestCase):
         self._orig["generate_response"] = server.generate_response
         server.generate_response = fake_llm
 
-        req = make_mocked_request("POST", "/chat", headers={"Content-Type": "application/json"})
+        req = make_mocked_request("POST", "/chat", headers={
+            "Content-Type": "application/json", "Authorization": f"Bearer {TOKEN}"})
 
         async def body():
             return {"player_id": "u1", "message": "new question"}

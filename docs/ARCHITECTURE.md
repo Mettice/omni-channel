@@ -77,10 +77,10 @@ flowchart TB
 ### 3a. One web chat message — `chat()` at `retell/server.py:395`
 
 1. **Rate limit** by client IP, 30 requests per minute, in memory (`server.py:89`, `:401`).
-2. **Parse and validate** JSON. `player_id` must match `^[a-zA-Z0-9_-]{1,100}$`; message max 2,000 characters (`:414-422`).
+2. **Identify the customer** from the signed session token (`Authorization: Bearer …`), never from the body: a missing or bad token gets a 401 (added in design 2e; see [DESIGN_2E_SESSIONS.md](DESIGN_2E_SESSIONS.md)). Then parse the JSON; message max 2,000 characters.
 3. **Sanitize**: strip control characters (`:137`, `:424`).
 4. **Start metrics** for this customer (`start_conversation`, `:428`).
-5. **Load history**: last 10 messages for this `player_id` from Supabase (`:432`, `db.py:44`).
+5. **Load history**: last 10 messages for this customer from Supabase (`:432`, `db.py:44`).
 6. **Save the user message** (`:434`). Done *after* loading, so it isn't sent twice (fixed in `225ea94`).
 7. **Call the LLM** with `system prompt + history + user message` (`:438`, `llm.py:43`). gpt-4o, max 150 tokens.
 8. **Save the reply** and record response time (`:450-451`).
@@ -97,8 +97,8 @@ sequenceDiagram
   participant I as _process_intents (background)
   participant N as n8n
 
-  B->>S: POST /chat {player_id, message}
-  S->>S: rate limit, validate, sanitize
+  B->>S: POST /chat {message} + Bearer session token
+  S->>S: rate limit, verify token → customer_id, validate, sanitize
   S->>DB: get last 10 messages (player_sessions)
   S->>DB: insert user message
   S->>L: system + history + message
@@ -113,7 +113,7 @@ sequenceDiagram
 
 ### 3b. One voice turn — `llm_websocket()` at `retell/server.py:502`
 
-Before the call: the browser calls `POST /create-call?customer_id=…` (`:311`). The server asks Retell for a web call, stores `call_id → customer_id` in `call_mappings` (`:383`), and returns an access token. The browser starts the call with the Retell SDK. Retell then opens a WebSocket to `/llm-websocket/{call_id}`.
+Before the call: the browser calls `POST /create-call` with its session token; the customer ID comes from the token. The server asks Retell for a web call, stores `call_id → customer_id` in `call_mappings` (`:383`), and returns an access token. The browser starts the call with the Retell SDK. Retell then opens a WebSocket to `/llm-websocket/{call_id}`.
 
 Inside the WebSocket loop:
 
