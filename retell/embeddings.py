@@ -388,7 +388,11 @@ async def compute_intent_embeddings(domain: str) -> dict:
     if domain in _intent_embeddings_cache:
         return _intent_embeddings_cache[domain]
 
-    intents = INTENT_EXAMPLES.get(domain, INTENT_EXAMPLES["generic"])
+    # No fallback to "generic": its webhook paths may not exist for this domain.
+    # A domain without examples uses keyword detection only.
+    intents = INTENT_EXAMPLES.get(domain, {})
+    if not intents:
+        logger.warning(f"No semantic intent examples for domain '{domain}'; keyword detection only")
     result = {}
 
     for intent_name, config in intents.items():
