@@ -28,3 +28,8 @@ Thumbs.db
 
 # Eval embedding cache
 evals/.cache/
+
+# Personal / local files
+/*.png
+/scratch/
+/ngrok.yml
