@@ -38,7 +38,6 @@ try:
     )
     from .intents import detect_and_trigger_intents
     from .embeddings import detect_intents_hybrid
-    from .summarization import smart_context_management
     from .analytics import (
         start_conversation,
         track_message,
@@ -73,7 +72,6 @@ except ImportError:
     )
     from intents import detect_and_trigger_intents
     from embeddings import detect_intents_hybrid
-    from summarization import smart_context_management
     from analytics import (
         start_conversation,
         track_message,
@@ -432,8 +430,8 @@ async def chat(request: web.Request) -> web.StreamResponse:
     start_conversation(customer_id, "chat")
 
     # Load prior history BEFORE saving, so the current message isn't in it twice
+    # Context = last HISTORY_LIMIT messages (sliding window, see db.py)
     history = get_customer_messages(customer_id)
-    history = await smart_context_management(history)
 
     save_message(customer_id, "user", message, channel="web")
     track_message(customer_id, "user", "chat")
@@ -597,7 +595,6 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
 
                 # Load prior history BEFORE saving, so the current message isn't in it twice
                 history = get_customer_messages(customer_id)
-                history = await smart_context_management(history)
                 logger.debug(f"History loaded for {customer_id}: {len(history)} messages")
 
                 if last_user_msg:

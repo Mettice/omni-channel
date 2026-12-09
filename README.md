@@ -49,7 +49,6 @@ omni n8n/
 │   ├── llm.py                 # OpenAI LLM operations
 │   ├── intents.py             # Intent detection & webhooks
 │   ├── embeddings.py          # Semantic intent detection (NEW)
-│   ├── summarization.py       # Conversation summarization (NEW)
 │   └── analytics.py           # Metrics tracking (NEW)
 ├── migrations/                # Database migrations
 │   ├── 001_initial_schema.sql # Initial Supabase schema
@@ -112,11 +111,10 @@ Supports 6 industry configurations out of the box:
 - Configurable confidence thresholds per intent
 - More robust than keyword-only matching
 
-### 4. Conversation Summarization (NEW)
-- Auto-summarizes long conversations (20+ messages)
-- Preserves recent messages while condensing history
-- Stays within context limits automatically
-- Uses gpt-4o-mini for efficient summarization
+### 4. Context Window
+- Sends the last `HISTORY_LIMIT` (10) messages as context (sliding window)
+- Older messages stay in Supabase but are not sent to the LLM
+- No summarization yet: a cached rolling summary is a possible future feature
 
 ### 5. Analytics & Metrics (NEW)
 - Track conversations, messages, response times

@@ -115,6 +115,34 @@ class HistoryDedupTest(unittest.IsolatedAsyncioTestCase):
         # The message must still be persisted.
         self.assertIn({"role": "user", "content": "where is my order"}, self.db.rows)
 
+    async def test_chat_prompt_is_system_plus_history_plus_message(self):
+        """Context strategy is a plain sliding window: DB history goes to the LLM untouched."""
+        prior = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": f"turn {i}"}
+            for i in range(10)
+        ]
+        self.db.rows.extend(prior)
+
+        async def fake_llm(messages):
+            self.captured["messages"] = messages
+            return "ok"
+
+        self._orig["generate_response"] = server.generate_response
+        server.generate_response = fake_llm
+
+        req = make_mocked_request("POST", "/chat", headers={"Content-Type": "application/json"})
+
+        async def body():
+            return {"player_id": "u1", "message": "new question"}
+
+        req.json = body
+        await server.chat(req)
+
+        sent = self.captured["messages"]
+        self.assertEqual(sent[0]["role"], "system")
+        self.assertEqual(sent[1:-1], prior)
+        self.assertEqual(sent[-1], {"role": "user", "content": "new question"})
+
     async def test_voice_sends_user_message_once(self):
         async def fake_stream(messages, ws, response_id):
             self.captured["messages"] = messages
