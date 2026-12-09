@@ -279,7 +279,9 @@ DOMAIN_INTENTS = {
     },
     "fmcg": {
         "escalate": {
-            "keywords": ["manager", "human", "supervisor", "complaint", "speak to someone"],
+            # Same rules as ecommerce: request wording, not bare "manager"/"human"
+            "keywords": ["a human", "a manager", "your manager", "the manager",
+                         "supervisor", "complain", "escalate", "speak to someone"],
             "webhook": "/escalate"
         },
         "product_inquiry": {
