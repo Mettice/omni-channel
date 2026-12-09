@@ -811,14 +811,50 @@
     const API_BASE = 'https://omni-channel-production-54be.up.railway.app';
     const CHAT_URL = `${API_BASE}/chat`;
     const CALL_URL = `${API_BASE}/create-call`;
+    const SESSION_URL = `${API_BASE}/session`;
 
-    // Session Management
-    let SESSION_ID = localStorage.getItem('omni_session_id');
-    if (!SESSION_ID) {
-      SESSION_ID = 'user_' + Math.random().toString(36).substring(2, 10);
-      localStorage.setItem('omni_session_id', SESSION_ID);
+    // Session Management: the SERVER creates the customer ID and signs it into
+    // a token. We only store the token and send it with each request.
+    const TOKEN_KEY = 'omni_session_token';
+    localStorage.removeItem('omni_session_id');  // old browser-made ID, no longer accepted
+    let sessionToken = localStorage.getItem(TOKEN_KEY);
+
+    // Get (or renew) a session. Sending the stored token keeps the same customer.
+    async function ensureSession(renew = false) {
+      if (sessionToken && !renew) return sessionToken;
+      const res = await fetch(SESSION_URL, {
+        method: 'POST',
+        headers: sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}
+      });
+      if (!res.ok) throw new Error(`Could not start a session (HTTP ${res.status})`);
+      const data = await res.json();
+      sessionToken = data.token;
+      localStorage.setItem(TOKEN_KEY, sessionToken);
+      document.getElementById('sessionId').textContent = data.customer_id.slice(0, 10) + '…';
+      return sessionToken;
     }
-    document.getElementById('sessionId').textContent = SESSION_ID;
+
+    // fetch() with the session token. On 401 (bad/expired token): drop it,
+    // get a new session once, and retry once.
+    async function authedFetch(url, options = {}) {
+      const send = async () => fetch(url, {
+        ...options,
+        headers: { ...(options.headers || {}), Authorization: `Bearer ${await ensureSession()}` }
+      });
+      let res = await send();
+      if (res.status === 401) {
+        sessionToken = null;
+        localStorage.removeItem(TOKEN_KEY);
+        res = await send();
+      }
+      return res;
+    }
+
+    // Renew on load so the expiry slides forward and the label shows the ID
+    ensureSession(true).catch(err => {
+      console.error('Session error:', err);
+      document.getElementById('sessionId').textContent = 'unavailable';
+    });
 
     // Initialize Retell
     const retellClient = new RetellWebClient();
@@ -948,10 +984,10 @@
       messagesContainer.scrollTop = messagesContainer.scrollHeight;
 
       try {
-        const res = await fetch(CHAT_URL, {
+        const res = await authedFetch(CHAT_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ player_id: SESSION_ID, message: text })
+          body: JSON.stringify({ message: text })
         });
 
         const data = await res.json();
@@ -995,7 +1031,7 @@
         const selectedVoice = voiceSelect.value || 'default';
 
         // Create call with selected voice
-        const res = await fetch(`${CALL_URL}?customer_id=${SESSION_ID}&voice_id=${selectedVoice}`, {
+        const res = await authedFetch(`${CALL_URL}?voice_id=${encodeURIComponent(selectedVoice)}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' }
         });

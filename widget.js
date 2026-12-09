@@ -23,11 +23,34 @@
     greeting: currentScript?.getAttribute('data-greeting') || 'Hi! How can I help you today?'
   };
 
-  // Generate session ID
-  let sessionId = localStorage.getItem('omni_widget_session');
-  if (!sessionId) {
-    sessionId = 'widget_' + Math.random().toString(36).substring(2, 10);
-    localStorage.setItem('omni_widget_session', sessionId);
+  // Session: the server creates the customer ID and signs it into a token.
+  // Fetched lazily on the first message, so page views that never chat cost nothing.
+  const TOKEN_KEY = 'omni_widget_token';
+  localStorage.removeItem('omni_widget_session');  // old browser-made ID, no longer accepted
+  let sessionToken = localStorage.getItem(TOKEN_KEY);
+
+  async function ensureSession() {
+    if (sessionToken) return sessionToken;
+    const res = await fetch(`${config.api}/session`, { method: 'POST' });
+    if (!res.ok) throw new Error(`Session failed (HTTP ${res.status})`);
+    sessionToken = (await res.json()).token;
+    localStorage.setItem(TOKEN_KEY, sessionToken);
+    return sessionToken;
+  }
+
+  // fetch() with the token; on 401 drop it, get a new session, retry once.
+  async function authedFetch(url, options = {}) {
+    const send = async () => fetch(url, {
+      ...options,
+      headers: { ...(options.headers || {}), Authorization: `Bearer ${await ensureSession()}` }
+    });
+    let res = await send();
+    if (res.status === 401) {
+      sessionToken = null;
+      localStorage.removeItem(TOKEN_KEY);
+      res = await send();
+    }
+    return res;
   }
 
   // CSS Styles
@@ -410,10 +433,10 @@
       showTyping();
 
       try {
-        const res = await fetch(`${config.api}/chat`, {
+        const res = await authedFetch(`${config.api}/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ player_id: sessionId, message: text })
+          body: JSON.stringify({ message: text })
         });
 
         const data = await res.json();
