@@ -1,0 +1,50 @@
+{"text": "Any update on when my parcel gets here?", "expected": ["order_status"]}
+{"text": "It's been ten days and nothing has arrived", "expected": ["order_status"]}
+{"text": "Can you tell me where my stuff is right now?", "expected": ["order_status"]}
+{"text": "The tracking page hasn't changed since Monday", "expected": ["order_status"]}
+{"text": "Was my purchase dispatched yet?", "expected": ["order_status"]}
+{"text": "I ordered a jacket last week, is it on the way?", "expected": ["order_status"]}
+{"text": "Delivery was supposed to be yesterday", "expected": ["order_status"]}
+{"text": "Has the courier picked up my order?", "expected": ["order_status"]}
+{"text": "The shoes don't fit, can I send them back?", "expected": ["return"]}
+{"text": "I'd like my money returned for this broken blender", "expected": ["return"]}
+{"text": "How many days do I have to bring something back?", "expected": ["return"]}
+{"text": "Item arrived damaged and I want a replacement", "expected": ["return"]}
+{"text": "Can I swap this shirt for a bigger size?", "expected": ["return"]}
+{"text": "I want a refund for the headphones", "expected": ["return"]}
+{"text": "This isn't what I ordered, I want to give it back", "expected": ["return"]}
+{"text": "Wrong color arrived, can I get my money back?", "expected": ["return"]}
+{"text": "Please don't ship my order, I no longer need it", "expected": ["cancel"]}
+{"text": "I'd like to call off my purchase from this morning", "expected": ["cancel"]}
+{"text": "Can I still stop the order before it ships?", "expected": ["cancel"]}
+{"text": "Scrap my last order please", "expected": ["cancel"]}
+{"text": "I placed an order by mistake, kill it", "expected": ["cancel"]}
+{"text": "Cancel the blue sofa order", "expected": ["cancel"]}
+{"text": "I changed my mind, I don't need the laptop anymore", "expected": ["cancel"]}
+{"text": "Undo my purchase", "expected": ["cancel"]}
+{"text": "Get me a real person now", "expected": ["escalate"]}
+{"text": "I'm done with this bot, transfer me to an agent", "expected": ["escalate"]}
+{"text": "Who is your boss? I want to talk to them", "expected": ["escalate"]}
+{"text": "This is the third time I'm asking, I want to complain", "expected": ["escalate"]}
+{"text": "Can a human help me please", "expected": ["escalate"]}
+{"text": "I'd like to escalate this issue", "expected": ["escalate"]}
+{"text": "Your service is terrible and I want someone senior", "expected": ["escalate"]}
+{"text": "Put your manager on the line", "expected": ["escalate"]}
+{"text": "Cancel my order and refund my card", "expected": ["cancel", "return"]}
+{"text": "Where is my package? If it's not here tomorrow I want a manager", "expected": ["order_status", "escalate"]}
+{"text": "I want to return the lamp and speak to a supervisor about the damage", "expected": ["return", "escalate"]}
+{"text": "I don't want to cancel, I just want to know where it is", "expected": ["order_status"]}
+{"text": "Hi there", "expected": []}
+{"text": "Thanks, that's all I needed", "expected": []}
+{"text": "Do you sell gift cards?", "expected": []}
+{"text": "What are your opening hours?", "expected": []}
+{"text": "Is shipping free on orders over $50?", "expected": []}
+{"text": "I'll return to the store later to browse", "expected": []}
+{"text": "I don't want the newsletter emails", "expected": []}
+{"text": "Is the human hair wig in stock?", "expected": []}
+{"text": "Do you have this dress in red?", "expected": []}
+{"text": "My manager recommended your shop", "expected": []}
+{"text": "Can I pay with PayPal?", "expected": []}
+{"text": "How do I change my password?", "expected": []}
+{"text": "What's your best-selling laptop?", "expected": []}
+{"text": "I love the product, great quality!", "expected": []}

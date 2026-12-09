@@ -25,3 +25,6 @@ Thumbs.db
 # Logs
 *.log
 
+
+# Eval embedding cache
+evals/.cache/
