@@ -104,6 +104,12 @@ Retell adds `/<call_id>` itself. Retell sends no auth on this socket, so the sec
 
 ## Tests and evals
 
+For knowledge-base work, install the dev extras and download the local embedding model once (~65 MB, then everything runs offline):
+
+```powershell
+pip install -r requirements-dev.txt; python scripts/download_kb_model.py
+```
+
 ```powershell
 python -m unittest discover -s tests
 ```

@@ -1,0 +1,4 @@
+# Development, ingestion and evals. Production only needs requirements.txt
+# (it uses the OpenAI embedder, which needs no extra packages).
+-r requirements.txt
+fastembed>=0.9,<0.10

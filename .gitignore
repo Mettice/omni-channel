@@ -33,3 +33,6 @@ evals/.cache/
 /*.png
 /scratch/
 /ngrok.yml
+
+# Downloaded models (scripts/download_kb_model.py)
+/.cache/
