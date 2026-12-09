@@ -16,6 +16,7 @@ import aiohttp
 # Support both package and direct execution
 try:
     from .config import (
+        ALLOWED_ORIGINS,
         RETELL_AGENT_ID,
         RETELL_API_KEY,
         STREAMING_CHUNK_DELAY,
@@ -49,6 +50,7 @@ try:
     )
 except ImportError:
     from config import (
+        ALLOWED_ORIGINS,
         RETELL_AGENT_ID,
         RETELL_API_KEY,
         STREAMING_CHUNK_DELAY,
@@ -149,6 +151,21 @@ def _corsify(resp: web.StreamResponse) -> web.StreamResponse:
     resp.headers["Access-Control-Allow-Methods"] = "POST, GET, OPTIONS"
     resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
     return resp
+
+
+async def _apply_cors_allow_list(request: web.Request, resp: web.StreamResponse) -> None:
+    """
+    Runs on every response just before it is sent. If ALLOWED_ORIGINS is set,
+    replace the "*" from _corsify: echo the Origin only when it is listed,
+    otherwise send no Allow-Origin header, so the browser blocks the read.
+    """
+    if not ALLOWED_ORIGINS:
+        return
+    resp.headers.pop("Access-Control-Allow-Origin", None)
+    origin = request.headers.get("Origin")
+    if origin in ALLOWED_ORIGINS:
+        resp.headers["Access-Control-Allow-Origin"] = origin
+        resp.headers["Vary"] = "Origin"  # caches must not reuse it for other origins
 
 
 def _server_error(message: str, status: int = 500, detail: str = "") -> web.Response:
@@ -663,6 +680,7 @@ async def on_shutdown(app):
 def create_app() -> web.Application:
     """Create and configure the aiohttp application."""
     app = web.Application()
+    app.on_response_prepare.append(_apply_cors_allow_list)
 
     # Core routes
     app.router.add_route("GET", "/health", health)

@@ -78,6 +78,7 @@ Run these in the Supabase SQL editor:
 | `RETELL_AGENT_ID` | for voice | Your Retell agent (has a default, but set your own) |
 | `DOMAIN` | no | Industry config; default `fmcg` |
 | `N8N_WEBHOOK_BASE` | no | Base URL for intent webhooks; no webhooks fire if unset |
+| `ALLOWED_ORIGINS` | recommended | Comma-separated browser origins allowed to call the API. Unset = any origin (`*`) |
 
 `CUSTOM_GREETING` and `CUSTOM_SYSTEM_PROMPT` in the template are **not read by the code yet**. Prompts and greetings live in [`retell/config.py`](retell/config.py).
 
