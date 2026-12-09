@@ -16,7 +16,10 @@ import aiohttp
 
 # Support both package and direct execution
 try:
+    from . import sessions
     from .config import (
+        SESSION_SECRET,
+        SESSION_TTL_SECONDS,
         TRUSTED_PROXY_HOPS,
         ADMIN_API_KEY,
         ALLOWED_ORIGINS,
@@ -52,7 +55,10 @@ try:
         get_conversations_list
     )
 except ImportError:
+    import sessions
     from config import (
+        SESSION_SECRET,
+        SESSION_TTL_SECONDS,
         TRUSTED_PROXY_HOPS,
         ADMIN_API_KEY,
         ALLOWED_ORIGINS,
@@ -367,6 +373,39 @@ async def api_voices_list(request: web.Request) -> web.StreamResponse:
         })
 
     return _corsify(web.json_response({"voices": voices}))
+
+
+def _bearer_token(request: web.Request) -> str:
+    """The token from "Authorization: Bearer <token>", or ""."""
+    auth = request.headers.get("Authorization", "")
+    return auth[7:].strip() if auth.startswith("Bearer ") else ""
+
+
+async def create_session(request: web.Request) -> web.StreamResponse:
+    """
+    Issue a signed session token. With a valid token, renew it for the SAME
+    customer (history survives); otherwise create a new server-made customer ID.
+    """
+    if request.method == "OPTIONS":
+        return _corsify(web.Response(status=204))
+
+    if not SESSION_SECRET:
+        return _corsify(web.json_response({"error": "Sessions are not configured"}, status=503))
+
+    # Rate limited per IP, so nobody can mint unlimited identities
+    if not check_rate_limit(f"session:{_get_client_ip(request)}"):
+        return _corsify(web.json_response(
+            {"error": "Rate limit exceeded. Please try again later."},
+            status=429
+        ))
+
+    customer_id = sessions.verify_token(_bearer_token(request), SESSION_SECRET)
+    if not customer_id:
+        customer_id = sessions.new_customer_id()
+    token, expires_at = sessions.sign_token(customer_id, SESSION_SECRET, ttl=SESSION_TTL_SECONDS)
+    return _corsify(web.json_response(
+        {"token": token, "customer_id": customer_id, "expires_at": expires_at}
+    ))
 
 
 async def create_call(request: web.Request) -> web.StreamResponse:
@@ -716,6 +755,8 @@ def create_app() -> web.Application:
 
     # Core routes
     app.router.add_route("GET", "/health", health)
+    app.router.add_route("POST", "/session", create_session)
+    app.router.add_route("OPTIONS", "/session", create_session)
     app.router.add_route("POST", "/create-call", create_call)
     app.router.add_route("OPTIONS", "/create-call", create_call)
     app.router.add_route("POST", "/chat", chat)

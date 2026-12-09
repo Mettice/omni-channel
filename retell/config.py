@@ -63,6 +63,10 @@ RETELL_API_KEY = os.environ.get("RETELL_API_KEY", "")
 N8N_WEBHOOK_BASE = os.environ.get("N8N_WEBHOOK_BASE", "")
 # Browser origins allowed to call the API, comma-separated
 # (e.g. "https://myshop.com,https://omni-demo.vercel.app"). Empty = "*" (open).
+# Signs customer session tokens (retell/sessions.py). Empty = sessions are
+# switched off (503), never unsigned. Changing it logs every customer out.
+SESSION_SECRET = os.environ.get("SESSION_SECRET", "")
+SESSION_TTL_SECONDS = 30 * 24 * 3600
 # How many reverse proxies we run behind (Railway = 1). Only the entries those
 # proxies appended to X-Forwarded-For are trusted. 0 = ignore the header.
 TRUSTED_PROXY_HOPS = int(os.environ.get("TRUSTED_PROXY_HOPS", "0") or 0)
