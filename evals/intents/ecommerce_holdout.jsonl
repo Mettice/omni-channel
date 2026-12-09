@@ -1,0 +1,21 @@
+{"text": "When should I expect my package?", "expected": ["order_status"]}
+{"text": "Is my order still in transit?", "expected": ["order_status"]}
+{"text": "I haven't received anything yet", "expected": ["order_status"]}
+{"text": "Can I get a tracking number?", "expected": ["order_status"]}
+{"text": "How do I return a gift?", "expected": ["return"]}
+{"text": "I need a refund, the zipper broke", "expected": ["return"]}
+{"text": "Can I exchange these for another color?", "expected": ["return"]}
+{"text": "The item is faulty and I'd like to send it back", "expected": ["return"]}
+{"text": "What's your return policy?", "expected": ["return"]}
+{"text": "Please cancel my subscription box", "expected": ["cancel"]}
+{"text": "I no longer want the order I placed today", "expected": ["cancel"]}
+{"text": "Stop my order immediately", "expected": ["cancel"]}
+{"text": "I want to speak to a human being", "expected": ["escalate"]}
+{"text": "Let me talk to your supervisor", "expected": ["escalate"]}
+{"text": "I'm filing a complaint", "expected": ["escalate"]}
+{"text": "Do you have a human resources contact? I'm applying for a job", "expected": []}
+{"text": "Is delivery available to Canada?", "expected": []}
+{"text": "Can you recommend a gift for my manager?", "expected": []}
+{"text": "I don't want to miss the sale, when does it end?", "expected": []}
+{"text": "How much does express shipping cost?", "expected": []}
+{"text": "Good morning!", "expected": []}

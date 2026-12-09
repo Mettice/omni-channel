@@ -11,6 +11,8 @@ Then sweeps each intent's semantic threshold to show the precision/recall trade-
 Usage:
     python evals/intent_eval.py                 # ecommerce
     python evals/intent_eval.py --domain igaming
+    python evals/intent_eval.py --dataset ecommerce_holdout
+    python evals/intent_eval.py --keyword-only  # offline, no API calls
 
 Embeddings are cached in evals/.cache/ (gitignored), so only the first run
 calls the OpenAI embeddings API. Needs OPENAI_API_KEY in .env for that run.
@@ -95,58 +97,64 @@ def install_embedding_cache(model: str) -> Path:
 
 # ---------- Runner ----------
 
-def load_dataset(domain: str) -> list[dict]:
-    path = EVAL_DIR / "intents" / f"{domain}.jsonl"
+def load_dataset(name: str) -> list[dict]:
+    path = EVAL_DIR / "intents" / f"{name}.jsonl"
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-async def run(domain: str) -> None:
+async def run(domain: str, dataset: str = None, keyword_only: bool = False) -> None:
     config.DOMAIN = domain  # get_intent_patterns() reads this global
     labels = sorted(embeddings.INTENT_EXAMPLES[domain])
-    data = load_dataset(domain)
+    dataset = dataset or domain
+    data = load_dataset(dataset)
     gold = [set(row["expected"]) for row in data]
     texts = [row["text"] for row in data]
+    systems = ("keyword",) if keyword_only else ("keyword", "semantic", "hybrid")
 
-    install_embedding_cache(embeddings.EMBEDDING_MODEL)
-    await embeddings.get_embeddings_batch(texts)  # warm the cache in one API call
+    if not keyword_only:
+        install_embedding_cache(embeddings.EMBEDDING_MODEL)
+        await embeddings.get_embeddings_batch(texts)  # warm the cache in one API call
 
     real_semantic = embeddings.detect_intent_semantic
 
     async def no_semantic(message, domain=None):
         return None
 
-    preds = {"semantic": [], "keyword": [], "hybrid": []}
+    preds = {name: [] for name in systems}
     for text in texts:
-        hit = await real_semantic(text, domain)
-        preds["semantic"].append({hit[0]} if hit else set())
-        preds["hybrid"].append({i for i, _, _ in await embeddings.detect_intents_hybrid(text, domain)})
+        if not keyword_only:
+            hit = await real_semantic(text, domain)
+            preds["semantic"].append({hit[0]} if hit else set())
+            preds["hybrid"].append({i for i, _, _ in await embeddings.detect_intents_hybrid(text, domain)})
         embeddings.detect_intent_semantic = no_semantic
         preds["keyword"].append({i for i, _, _ in await embeddings.detect_intents_hybrid(text, domain)})
         embeddings.detect_intent_semantic = real_semantic
 
-    print(f"\n# Intent eval: {domain}  ({len(data)} messages, {sum(not g for g in gold)} with no intent)\n")
+    main = systems[-1]  # hybrid normally, keyword in offline mode
+    print(f"\n# Intent eval: {domain} / {dataset}  ({len(data)} messages, {sum(not g for g in gold)} with no intent)\n")
     print("| system   | micro P | micro R | micro F1 | false-trigger | exact match |")
     print("|----------|---------|---------|----------|---------------|-------------|")
     results = {name: score(gold, p, labels) for name, p in preds.items()}
-    for name in ("keyword", "semantic", "hybrid"):
+    for name in systems:
         r = results[name]
         m = r["micro"]
         print(f"| {name:8} | {fmt(m['precision'])} | {fmt(m['recall'])} | {fmt(m['f1'])}  "
               f"| {fmt(r['false_trigger_rate'])}         | {fmt(r['exact_match'])}       |")
 
-    print("\n## Hybrid, per intent\n")
+    print(f"\n## {main.capitalize()}, per intent\n")
     print("| intent       | P    | R    | F1   | tp | fp | fn |")
     print("|--------------|------|------|------|----|----|----|")
-    for label, m in results["hybrid"]["per_label"].items():
+    for label, m in results[main]["per_label"].items():
         print(f"| {label:12} | {fmt(m['precision'])} | {fmt(m['recall'])} | {fmt(m['f1'])} "
               f"| {m['tp']:2} | {m['fp']:2} | {m['fn']:2} |")
 
-    print("\n## Hybrid errors\n")
-    for text, g, p in zip(texts, gold, preds["hybrid"]):
+    print(f"\n## {main.capitalize()} errors\n")
+    for text, g, p in zip(texts, gold, preds[main]):
         if g != p:
             print(f"- expected {sorted(g) or '[]'} got {sorted(p) or '[]'}: {text}")
 
-    await threshold_sweep(domain, texts, gold, labels)
+    if not keyword_only:
+        await threshold_sweep(domain, texts, gold, labels)
 
 
 async def threshold_sweep(domain, texts, gold, labels) -> None:
@@ -179,4 +187,7 @@ def fmt(x) -> str:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--domain", default="ecommerce")
-    asyncio.run(run(parser.parse_args().domain))
+    parser.add_argument("--dataset", help="file name in evals/intents/ without .jsonl (default: domain)")
+    parser.add_argument("--keyword-only", action="store_true", help="offline: skip embeddings")
+    args = parser.parse_args()
+    asyncio.run(run(args.domain, args.dataset, args.keyword_only))
