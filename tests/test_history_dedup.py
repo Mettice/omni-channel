@@ -167,7 +167,10 @@ class HistoryDedupTest(unittest.IsolatedAsyncioTestCase):
             "WSMsgType": web.WSMsgType,
         })
 
-        req = make_mocked_request("GET", "/llm-websocket/call1", match_info={"call_id": "call1"})
+        self._orig["LLM_WS_SECRET"] = server.LLM_WS_SECRET
+        server.LLM_WS_SECRET = "test-ws-secret"
+        req = make_mocked_request("GET", "/llm-websocket/test-ws-secret/call1",
+                                  match_info={"secret": "test-ws-secret", "call_id": "call1"})
         await server.llm_websocket(req)
 
         self.assertEqual(user_contents(self.captured["messages"]), ["where is my order"])

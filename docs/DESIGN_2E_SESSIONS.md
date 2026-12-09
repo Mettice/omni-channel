@@ -1,6 +1,6 @@
 # Design 2e: signed customer sessions and voice WebSocket auth
 
-Status: **proposed, not built.** Plan item 2, last part. Line numbers refer to commit `57497e3`.
+Status: **built** (2026-12-09): steps 2e-1 to 2e-4 (`364b0b7`, `0c20d40`, `c79a981`, and the WebSocket commit). Plan item 2, last part. Line numbers refer to commit `57497e3`.
 
 ## 1. The problem
 

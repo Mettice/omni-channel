@@ -6,7 +6,7 @@ Read with `docs/ARCHITECTURE.md` (how it works) and `docs/UPGRADE_PLAN.md` (what
 ## Part 1: 10 concepts
 
 ### 1. WebSockets for voice
-HTTP is one request, one response. A voice call needs a connection that stays open both ways: Retell keeps sending transcript events, and the server keeps sending reply tokens. That's a WebSocket (`/llm-websocket/{call_id}`). The cost: each open call holds a connection and some memory, and the server must handle events arriving while it's still busy (barge-in, pings).
+HTTP is one request, one response. A voice call needs a connection that stays open both ways: Retell keeps sending transcript events, and the server keeps sending reply tokens. That's a WebSocket (`/llm-websocket/<secret>/{call_id}`). The cost: each open call holds a connection and some memory, and the server must handle events arriving while it's still busy (barge-in, pings).
 
 ### 2. Streaming responses
 With `stream=True`, OpenAI sends the reply token by token (as server-sent events). The server forwards each token to Retell straight away (`llm.py:100`), so the caller hears speech after the *first* tokens, not after the whole answer. Time-to-first-token is what callers feel. Chat doesn't stream here, which is simpler but makes it feel slower.

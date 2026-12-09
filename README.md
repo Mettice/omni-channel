@@ -79,6 +79,7 @@ Run these in the Supabase SQL editor:
 | `DOMAIN` | no | Industry config; default `fmcg` |
 | `N8N_WEBHOOK_BASE` | no | Base URL for intent webhooks; no webhooks fire if unset |
 | `ADMIN_API_KEY` | for admin | Bearer key for `/api/analytics/*` and `/api/domains`. Unset = those APIs return 503. Enter it in `admin.html` → Settings |
+| `LLM_WS_SECRET` | for voice | Secret path segment in the Retell WebSocket URL (see [Voice locally](#voice-locally)). Unset = voice socket returns 503 |
 | `SESSION_SECRET` | yes | Signs customer session tokens from `POST /session`. Unset = sessions return 503 |
 | `TRUSTED_PROXY_HOPS` | on Railway | Proxies in front of the server (Railway = `1`). Rate limiting uses the IP they add to `X-Forwarded-For`. Default `0` ignores the header |
 | `ALLOWED_ORIGINS` | recommended | Comma-separated browser origins allowed to call the API. Unset = any origin (`*`) |
@@ -92,6 +93,14 @@ Retell must reach your WebSocket, so expose port 8080 with ngrok:
 ```powershell
 Copy-Item ngrok.example.yml ngrok.yml; ngrok start --all --config ngrok.yml
 ```
+
+Then, in the Retell dashboard, set your agent's custom LLM WebSocket URL to:
+
+```
+wss://<your-ngrok-or-deployed-host>/llm-websocket/<LLM_WS_SECRET>
+```
+
+Retell adds `/<call_id>` itself. Retell sends no auth on this socket, so the secret path segment is what keeps strangers out: connections without it are refused before the handshake. Treat the URL like a password.
 
 ## Tests and evals
 
@@ -135,7 +144,7 @@ This is a working prototype, not production-ready yet. The main gaps, each verif
 
 - **No knowledge retrieval:** answers come only from the system prompt.
 - **Actions are fire-and-forget:** the model never sees webhook results.
-- **No customer authentication:** the client picks its own customer ID, and the voice WebSocket has no auth. (The admin APIs need `ADMIN_API_KEY`, and CORS can be limited with `ALLOWED_ORIGINS`.)
+- **Anonymous customers only:** sessions are server-issued and signed, so a client can't pose as another *browser*, but nothing ties a session to a real logged-in person yet.
 - **In-memory rate limiting, synchronous database calls,** and an analytics dashboard that stays empty.
 
 Each has a planned fix with tests and effort: **[docs/UPGRADE_PLAN.md](docs/UPGRADE_PLAN.md)**.

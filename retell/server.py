@@ -18,6 +18,7 @@ import aiohttp
 try:
     from . import sessions
     from .config import (
+        LLM_WS_SECRET,
         SESSION_SECRET,
         SESSION_TTL_SECONDS,
         TRUSTED_PROXY_HOPS,
@@ -57,6 +58,7 @@ try:
 except ImportError:
     import sessions
     from config import (
+        LLM_WS_SECRET,
         SESSION_SECRET,
         SESSION_TTL_SECONDS,
         TRUSTED_PROXY_HOPS,
@@ -597,6 +599,15 @@ async def stream_text_to_retell(ws, text: str, response_id: int):
 
 async def llm_websocket(request: web.Request) -> web.StreamResponse:
     """Handle Retell LLM WebSocket connections."""
+    # Retell sends no auth on this socket; the secret path segment is the auth.
+    # Checked BEFORE the handshake, so a stranger never gets an open socket.
+    if not LLM_WS_SECRET:
+        return web.Response(status=503, text="Voice is not configured")
+    sent_secret = request.match_info.get("secret", "")
+    if not hmac.compare_digest(sent_secret.encode(), LLM_WS_SECRET.encode()):
+        logger.warning(f"Refused LLM WebSocket with wrong secret from {_get_client_ip(request)}")
+        return web.Response(status=403, text="Forbidden")
+
     ws = web.WebSocketResponse()
     await ws.prepare(request)
 
@@ -762,7 +773,8 @@ def create_app() -> web.Application:
     app.router.add_route("OPTIONS", "/create-call", create_call)
     app.router.add_route("POST", "/chat", chat)
     app.router.add_route("OPTIONS", "/chat", chat)
-    app.router.add_route("GET", "/llm-websocket/{call_id}", llm_websocket)
+    # No route without the secret: the old /llm-websocket/{call_id} is gone on purpose
+    app.router.add_route("GET", "/llm-websocket/{secret}/{call_id}", llm_websocket)
 
     # Analytics API routes
     app.router.add_route("GET", "/api/analytics/stats", api_analytics_stats)

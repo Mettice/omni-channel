@@ -63,6 +63,11 @@ RETELL_API_KEY = os.environ.get("RETELL_API_KEY", "")
 N8N_WEBHOOK_BASE = os.environ.get("N8N_WEBHOOK_BASE", "")
 # Browser origins allowed to call the API, comma-separated
 # (e.g. "https://myshop.com,https://omni-demo.vercel.app"). Empty = "*" (open).
+# Secret path segment for Retell's LLM WebSocket. Retell sends no auth on that
+# socket, so the agent's URL in the Retell dashboard must be
+# wss://<host>/llm-websocket/<LLM_WS_SECRET>  (Retell appends /<call_id>).
+# Empty = voice socket closed (503).
+LLM_WS_SECRET = os.environ.get("LLM_WS_SECRET", "")
 # Signs customer session tokens (retell/sessions.py). Empty = sessions are
 # switched off (503), never unsigned. Changing it logs every customer out.
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "")

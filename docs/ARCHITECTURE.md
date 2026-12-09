@@ -24,7 +24,7 @@ flowchart TB
   subgraph Server["retell/server.py (aiohttp, port 8080, deployed on Railway)"]
     CHAT["POST /chat → chat()"]
     CALL["POST /create-call → create_call()"]
-    WS["WS /llm-websocket/{call_id} → llm_websocket()"]
+    WS["WS /llm-websocket/{secret}/{call_id} → llm_websocket()"]
     API["/api/analytics/*, /api/domains, /api/voices"]
     PI["_process_intents() (background task)"]
   end
@@ -113,7 +113,7 @@ sequenceDiagram
 
 ### 3b. One voice turn — `llm_websocket()` at `retell/server.py:502`
 
-Before the call: the browser calls `POST /create-call` with its session token; the customer ID comes from the token. The server asks Retell for a web call, stores `call_id → customer_id` in `call_mappings` (`:383`), and returns an access token. The browser starts the call with the Retell SDK. Retell then opens a WebSocket to `/llm-websocket/{call_id}`.
+Before the call: the browser calls `POST /create-call` with its session token; the customer ID comes from the token. The server asks Retell for a web call, stores `call_id → customer_id` in `call_mappings` (`:383`), and returns an access token. The browser starts the call with the Retell SDK. Retell then opens a WebSocket to `/llm-websocket/<LLM_WS_SECRET>/{call_id}`; without the right secret the handshake is refused (403).
 
 Inside the WebSocket loop:
 

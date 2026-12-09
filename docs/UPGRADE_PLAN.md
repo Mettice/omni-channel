@@ -58,7 +58,7 @@ flowchart LR
 
 ### 2. Security: admin auth, CORS allow-list, generic errors — **S–M**
 
-> **Status (2026-12-09):** done: generic errors (`eb5b2c2`), CORS allow-list (`9891e7b`), admin key (`2b1a981`), real client IP (`57497e3`). Designed, not built: signed sessions and WebSocket auth, in [DESIGN_2E_SESSIONS.md](DESIGN_2E_SESSIONS.md).
+> **Status (2026-12-09):** done: generic errors (`eb5b2c2`), CORS allow-list (`9891e7b`), admin key (`2b1a981`), real client IP (`57497e3`). Signed sessions and WebSocket auth: built from [DESIGN_2E_SESSIONS.md](DESIGN_2E_SESSIONS.md). Item 2 is complete.
 
 - **What:**
   - An `ADMIN_API_KEY` header check on `/api/domains*` and `/api/analytics*`.
