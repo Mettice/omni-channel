@@ -486,7 +486,7 @@ async def detect_intents_hybrid(
 
     # Also check keyword patterns (for intents that might be missed)
     message_lower = message.lower()
-    intent_patterns = get_intent_patterns()
+    intent_patterns = get_intent_patterns(domain)  # same domain as semantic detection
 
     for intent_name, config in intent_patterns.items():
         # Skip if already detected semantically

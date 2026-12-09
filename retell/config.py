@@ -323,9 +323,9 @@ def get_system_prompt(customer_id: str = "", context: str = "") -> str:
     return base_prompt
 
 
-def get_intent_patterns() -> dict:
-    """Get intent patterns for the current domain."""
-    return DOMAIN_INTENTS.get(DOMAIN, DOMAIN_INTENTS["generic"])
+def get_intent_patterns(domain: Optional[str] = None) -> dict:
+    """Get keyword intent patterns for `domain` (default: the configured DOMAIN)."""
+    return DOMAIN_INTENTS.get(domain or DOMAIN, DOMAIN_INTENTS["generic"])
 
 
 def get_greeting() -> str:
