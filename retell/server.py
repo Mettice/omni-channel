@@ -6,7 +6,9 @@ Main entry point for the aiohttp server with HTTP and WebSocket endpoints.
 import json
 import asyncio
 import re
+import sys
 import time
+import uuid
 from collections import defaultdict
 from aiohttp import web
 import aiohttp
@@ -149,6 +151,19 @@ def _corsify(resp: web.StreamResponse) -> web.StreamResponse:
     return resp
 
 
+def _server_error(message: str, status: int = 500, detail: str = "") -> web.Response:
+    """
+    Log the real error with a short request ID; send the client only a
+    generic message and that ID. Never put exception text in the response.
+    """
+    request_id = uuid.uuid4().hex[:8]
+    logger.error(
+        f"[{request_id}] {message}{': ' + detail if detail else ''}",
+        exc_info=sys.exc_info()[0] is not None,
+    )
+    return _corsify(web.json_response({"error": message, "request_id": request_id}, status=status))
+
+
 def _get_client_ip(request: web.Request) -> str:
     """Extract client IP for rate limiting."""
     # Check for proxy headers first
@@ -210,8 +225,7 @@ async def api_domains_list(request: web.Request) -> web.Response:
         result = supabase.table("domain_configs").select("*").order("domain").execute()
         return _corsify(web.json_response({"domains": result.data or []}))
     except Exception as e:
-        logger.error(f"Failed to get domains: {e}")
-        return _corsify(web.json_response({"error": str(e)}, status=500))
+        return _server_error("Could not load domains", detail=str(e))
 
 
 async def api_domain_update(request: web.Request) -> web.Response:
@@ -246,8 +260,7 @@ async def api_domain_update(request: web.Request) -> web.Response:
 
         return _corsify(web.json_response({"success": True}))
     except Exception as e:
-        logger.error(f"Failed to update domain: {e}")
-        return _corsify(web.json_response({"error": str(e)}, status=500))
+        return _server_error("Could not update domain", detail=str(e))
 
 
 async def api_domain_create(request: web.Request) -> web.Response:
@@ -283,8 +296,7 @@ async def api_domain_create(request: web.Request) -> web.Response:
 
         return _corsify(web.json_response({"success": True}))
     except Exception as e:
-        logger.error(f"Failed to create domain: {e}")
-        return _corsify(web.json_response({"error": str(e)}, status=500))
+        return _server_error("Could not create domain", detail=str(e))
 
 
 # === Voice Selection API ===
@@ -364,19 +376,16 @@ async def create_call(request: web.Request) -> web.StreamResponse:
                     data = {"raw": text}
 
                 if resp.status >= 400:
-                    logger.error(f"Retell API error: {data}")
-                    # Extract readable error message from Retell response
-                    error_msg = data.get("message") or data.get("error") or str(data)
-                    return _corsify(web.json_response({"error": error_msg}, status=resp.status))
+                    # Retell's error text stays in our log; 502 = upstream failed
+                    return _server_error("Could not start the call", 502,
+                                         detail=f"Retell HTTP {resp.status}: {data}")
 
                 access_token = data.get("access_token")
                 call_id = data.get("call_id")
 
                 if not access_token:
-                    return _corsify(web.json_response(
-                        {"error": "Missing access_token", "data": data},
-                        status=500
-                    ))
+                    return _server_error("Could not start the call", 502,
+                                         detail=f"Retell response had no access_token: {data}")
 
                 # Store mapping in database for persistence
                 if call_id:
@@ -388,8 +397,7 @@ async def create_call(request: web.Request) -> web.StreamResponse:
         logger.error("Retell API timeout")
         return _corsify(web.json_response({"error": "Request timeout"}, status=504))
     except Exception as e:
-        logger.error(f"Create call error: {e}")
-        return _corsify(web.json_response({"error": str(e)}, status=500))
+        return _server_error("Could not start the call", detail=str(e))
 
 
 async def chat(request: web.Request) -> web.StreamResponse:
@@ -441,8 +449,7 @@ async def chat(request: web.Request) -> web.StreamResponse:
             + [{"role": "user", "content": message}]
         )
     except Exception as e:
-        logger.error(f"Chat generation failed: {e}")
-        return _corsify(web.json_response({"error": str(e)}, status=500))
+        return _server_error("Sorry, I couldn't answer just now. Please try again.", detail=str(e))
 
     # Calculate response time
     response_time_ms = (time.time() - request_start) * 1000
