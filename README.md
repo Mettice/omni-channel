@@ -67,6 +67,17 @@ Run these in the Supabase SQL editor:
 
 1. [`migrations/001_initial_schema.sql`](migrations/001_initial_schema.sql) — conversation history and call mappings
 2. [`migrations/002_analytics_tables.sql`](migrations/002_analytics_tables.sql) — analytics and domain configs
+3. [`migrations/003_knowledge_base.sql`](migrations/003_knowledge_base.sql) — pgvector knowledge base (`kb_chunks`, search function)
+
+Then load the knowledge base (re-run after editing `docs/kb/`; only changed sections are re-embedded):
+
+```powershell
+python scripts/ingest_kb.py --domain fmcg --dry-run
+```
+
+```powershell
+python scripts/ingest_kb.py --domain fmcg
+```
 
 ### Environment variables
 
@@ -74,6 +85,8 @@ Run these in the Supabase SQL editor:
 |---|---|---|
 | `OPENAI_API_KEY` | yes | Replies (gpt-4o) and semantic intents (text-embedding-3-small) |
 | `SUPABASE_URL`, `SUPABASE_KEY` | yes | History, call mappings, analytics. Without them the bot runs with no memory. |
+| `SUPABASE_SERVICE_ROLE_KEY` | for the knowledge base | Server-only key that bypasses RLS; `kb_chunks` has RLS on with no policies. **Never put it in a frontend** |
+| `KB_EMBEDDER` | no | `local` (default, free, needs `requirements-dev.txt`) or `openai` |
 | `RETELL_API_KEY` | for voice | Creating web calls |
 | `RETELL_AGENT_ID` | for voice | Your Retell agent (has a default, but set your own) |
 | `DOMAIN` | no | Industry config; default `fmcg` |

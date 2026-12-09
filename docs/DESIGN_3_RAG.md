@@ -72,7 +72,7 @@ create table kb_chunks (
   embedding_model  text not null,            -- never compare vectors across models
   embedding        vector(384) not null,
   created_at       timestamptz default now(),
-  unique (domain, source, chunk_index, embedding_model)
+  unique (domain, embedding_model, source)   -- changed in step 3-3, see below
 );
 
 create index on kb_chunks using hnsw (embedding vector_cosine_ops);
@@ -93,7 +93,8 @@ alter table kb_chunks enable row level security;   -- no public policies: server
 
 - **`embedding_model` column:** vectors from different models live in different spaces, so comparing them gives nonsense. Switching models means re-ingesting, and the filter makes mixing impossible.
 - **HNSW index:** an approximate nearest-neighbour index. Fast, with very slightly imperfect recall. At about 100 chunks a plain scan would be fine too, but this is the setup that scales.
-- **RLS on with no policies:** only the server's key can read the table. This also starts fixing the "no RLS" finding for new tables.
+- **RLS on with no policies:** only the server's **service-role** key (`SUPABASE_SERVICE_ROLE_KEY`) can read or write the table; the anon key the rest of the app uses can't. This also starts fixing the "no RLS" finding for new tables.
+- **Changed in step 3-3:** the unique key is `(domain, embedding_model, source)`, not `chunk_index`. Inserting a section shifts every later index, which would have re-embedded unchanged chunks. The real migration is [`migrations/003_knowledge_base.sql`](../migrations/003_knowledge_base.sql).
 
 ## 5. Code layout
 
