@@ -5,6 +5,7 @@ This module provides NLP-based intent detection that's more robust than keyword 
 It uses cosine similarity between user message embeddings and pre-computed intent embeddings.
 """
 import json
+import re
 import numpy as np
 from typing import Optional
 import httpx
@@ -490,7 +491,8 @@ async def detect_intents_hybrid(
         if any(d[0] == intent_name for d in detected):
             continue
 
-        if any(keyword in message_lower for keyword in config["keywords"]):
+        # Match at a word start: "ship" hits "shipping", not "relationship"
+        if any(re.search(r"\b" + re.escape(keyword), message_lower) for keyword in config["keywords"]):
             detected.append((intent_name, 0.5, config["webhook"]))  # 0.5 confidence for keyword match
             logger.info(f"Keyword intent detected: '{intent_name}'")
 
