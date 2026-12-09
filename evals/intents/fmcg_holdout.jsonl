@@ -1,0 +1,21 @@
+{"text": "I'd like to escalate this to your manager", "expected": ["escalate"]}
+{"text": "Is there a human I can speak with?", "expected": ["escalate"]}
+{"text": "I have a complaint about the last invoice", "expected": ["escalate"]}
+{"text": "Do you have sunflower oil in stock?", "expected": ["product_inquiry"]}
+{"text": "What grains do you export?", "expected": ["product_inquiry"]}
+{"text": "Do you sell soft drinks?", "expected": ["product_inquiry"]}
+{"text": "How do you transport goods to Africa?", "expected": ["shipping_info"]}
+{"text": "Do you deliver to Ireland?", "expected": ["shipping_info"]}
+{"text": "What is the lead time for an order to Canada?", "expected": ["shipping_info"]}
+{"text": "We want to partner with you in Morocco", "expected": ["distributor_inquiry"]}
+{"text": "Can my shop become a stockist?", "expected": ["distributor_inquiry"]}
+{"text": "Send me your latest price list", "expected": ["pricing"]}
+{"text": "How much would 5 tonnes of rice be?", "expected": ["pricing"]}
+{"text": "Request a quote for detergents", "expected": ["pricing"]}
+{"text": "Good afternoon", "expected": []}
+{"text": "My manager will join the call later", "expected": []}
+{"text": "Our partnership with a local NGO is going well", "expected": []}
+{"text": "Do you have a careers page?", "expected": []}
+{"text": "I'm calling from Switzerland about your sustainability report", "expected": []}
+{"text": "Thanks for the information", "expected": []}
+{"text": "Is the soil on your farms organic?", "expected": []}

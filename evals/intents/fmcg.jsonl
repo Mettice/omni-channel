@@ -1,0 +1,44 @@
+{"text": "I want to speak to a manager right away", "expected": ["escalate"]}
+{"text": "Can I talk to a real person please?", "expected": ["escalate"]}
+{"text": "Our container arrived damaged and I want to file a complaint", "expected": ["escalate"]}
+{"text": "Please put me through to your supervisor", "expected": ["escalate"]}
+{"text": "Nobody has answered my emails for a week, I need someone senior", "expected": ["escalate"]}
+{"text": "Get me a human", "expected": ["escalate"]}
+{"text": "What kinds of cooking oils do you supply?", "expected": ["product_inquiry"]}
+{"text": "Do you sell basmati rice in bulk?", "expected": ["product_inquiry"]}
+{"text": "Which detergents are in your catalogue?", "expected": ["product_inquiry"]}
+{"text": "Are your spices organic?", "expected": ["product_inquiry"]}
+{"text": "What beverages can we order?", "expected": ["product_inquiry"]}
+{"text": "Do you carry wheat and maize?", "expected": ["product_inquiry"]}
+{"text": "Tell me about your household cleaning range", "expected": ["product_inquiry"]}
+{"text": "Do you ship to Nigeria?", "expected": ["shipping_info"]}
+{"text": "How long does sea freight to Brazil take?", "expected": ["shipping_info"]}
+{"text": "Can you deliver by truck within Europe?", "expected": ["shipping_info"]}
+{"text": "Which ports do you export from?", "expected": ["shipping_info"]}
+{"text": "What are your delivery times to Asia?", "expected": ["shipping_info"]}
+{"text": "Do you handle customs clearance?", "expected": ["shipping_info"]}
+{"text": "Can goods go by rail to Kazakhstan?", "expected": ["shipping_info"]}
+{"text": "How can I become a distributor in Ghana?", "expected": ["distributor_inquiry"]}
+{"text": "We'd like to resell your products in our supermarkets", "expected": ["distributor_inquiry"]}
+{"text": "Are you looking for partners in South America?", "expected": ["distributor_inquiry"]}
+{"text": "What are the requirements to stock your brand as a wholesaler?", "expected": ["distributor_inquiry"]}
+{"text": "I run an import company and want to represent you in Kenya", "expected": ["distributor_inquiry"]}
+{"text": "Is there a distributor application form?", "expected": ["distributor_inquiry"]}
+{"text": "How much is a tonne of sugar?", "expected": ["pricing"]}
+{"text": "Can you send me a quote for 20 pallets of detergent?", "expected": ["pricing"]}
+{"text": "What are your wholesale rates?", "expected": ["pricing"]}
+{"text": "Do you offer volume discounts?", "expected": ["pricing"]}
+{"text": "What does the olive oil cost per litre?", "expected": ["pricing"]}
+{"text": "I need pricing for beverages for my hotel chain", "expected": ["pricing"]}
+{"text": "Do you ship to Poland, and what would it cost?", "expected": ["shipping_info", "pricing"]}
+{"text": "I want to become a distributor and need your price list", "expected": ["distributor_inquiry", "pricing"]}
+{"text": "Hello", "expected": []}
+{"text": "Thank you, that was very helpful", "expected": []}
+{"text": "What are your company's sustainability commitments?", "expected": []}
+{"text": "Where is your head office in Europe?", "expected": []}
+{"text": "My manager told me to check out your company", "expected": []}
+{"text": "Is the human resources team hiring?", "expected": []}
+{"text": "We value our relationship with you", "expected": []}
+{"text": "It was a productive meeting, thanks", "expected": []}
+{"text": "We're a family business from the Netherlands", "expected": []}
+{"text": "Are you open on weekends?", "expected": []}

@@ -104,7 +104,8 @@ def load_dataset(name: str) -> list[dict]:
 
 async def run(domain: str, dataset: str = None, keyword_only: bool = False) -> None:
     config.DOMAIN = domain  # get_intent_patterns() reads this global
-    labels = sorted(embeddings.INTENT_EXAMPLES[domain])
+    # Keyword and semantic intents, so keyword-only domains (e.g. fmcg) work too
+    labels = sorted(set(config.DOMAIN_INTENTS.get(domain, {})) | set(embeddings.INTENT_EXAMPLES.get(domain, {})))
     dataset = dataset or domain
     data = load_dataset(dataset)
     gold = [set(row["expected"]) for row in data]
