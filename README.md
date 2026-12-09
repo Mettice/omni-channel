@@ -79,6 +79,7 @@ Run these in the Supabase SQL editor:
 | `DOMAIN` | no | Industry config; default `fmcg` |
 | `N8N_WEBHOOK_BASE` | no | Base URL for intent webhooks; no webhooks fire if unset |
 | `ADMIN_API_KEY` | for admin | Bearer key for `/api/analytics/*` and `/api/domains`. Unset = those APIs return 503. Enter it in `admin.html` → Settings |
+| `TRUSTED_PROXY_HOPS` | on Railway | Proxies in front of the server (Railway = `1`). Rate limiting uses the IP they add to `X-Forwarded-For`. Default `0` ignores the header |
 | `ALLOWED_ORIGINS` | recommended | Comma-separated browser origins allowed to call the API. Unset = any origin (`*`) |
 
 `CUSTOM_GREETING` and `CUSTOM_SYSTEM_PROMPT` in the template are **not read by the code yet**. Prompts and greetings live in [`retell/config.py`](retell/config.py).

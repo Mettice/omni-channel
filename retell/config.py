@@ -63,6 +63,9 @@ RETELL_API_KEY = os.environ.get("RETELL_API_KEY", "")
 N8N_WEBHOOK_BASE = os.environ.get("N8N_WEBHOOK_BASE", "")
 # Browser origins allowed to call the API, comma-separated
 # (e.g. "https://myshop.com,https://omni-demo.vercel.app"). Empty = "*" (open).
+# How many reverse proxies we run behind (Railway = 1). Only the entries those
+# proxies appended to X-Forwarded-For are trusted. 0 = ignore the header.
+TRUSTED_PROXY_HOPS = int(os.environ.get("TRUSTED_PROXY_HOPS", "0") or 0)
 # Shared secret for the admin APIs (/api/analytics/*, /api/domains).
 # Empty = those APIs are closed (503), not open.
 ADMIN_API_KEY = os.environ.get("ADMIN_API_KEY", "")

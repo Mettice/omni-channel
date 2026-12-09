@@ -17,6 +17,7 @@ import aiohttp
 # Support both package and direct execution
 try:
     from .config import (
+        TRUSTED_PROXY_HOPS,
         ADMIN_API_KEY,
         ALLOWED_ORIGINS,
         RETELL_AGENT_ID,
@@ -52,6 +53,7 @@ try:
     )
 except ImportError:
     from config import (
+        TRUSTED_PROXY_HOPS,
         ADMIN_API_KEY,
         ALLOWED_ORIGINS,
         RETELL_AGENT_ID,
@@ -206,12 +208,18 @@ def _server_error(message: str, status: int = 500, detail: str = "") -> web.Resp
 
 
 def _get_client_ip(request: web.Request) -> str:
-    """Extract client IP for rate limiting."""
-    # Check for proxy headers first
-    forwarded = request.headers.get('X-Forwarded-For')
-    if forwarded:
-        return forwarded.split(',')[0].strip()
-    return request.remote or "unknown"
+    """
+    Client IP for rate limiting. Each proxy appends the address it saw to the
+    END of X-Forwarded-For; anything to the left may be client-written. So
+    with N trusted proxies, the real client is the Nth entry from the right.
+    """
+    peer = request.remote or "unknown"
+    if TRUSTED_PROXY_HOPS <= 0:
+        return peer
+    parts = [p.strip() for p in request.headers.get("X-Forwarded-For", "").split(",") if p.strip()]
+    if len(parts) < TRUSTED_PROXY_HOPS:
+        return peer  # header missing or shorter than our proxy chain: don't guess
+    return parts[-TRUSTED_PROXY_HOPS]
 
 
 # === HTTP Handlers ===
