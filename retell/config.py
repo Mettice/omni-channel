@@ -179,13 +179,17 @@ DOMAIN_INTENTS = {
             "webhook": "/verification-status"
         }
     },
+    # Tuned with evals/intent_eval.py --keyword-only (see commit message for numbers).
+    # Avoid bare everyday words ("human", "manager", "shipping", "don't want"):
+    # they fire on casual questions and each false hit calls a real webhook.
     "ecommerce": {
         "escalate": {
-            "keywords": ["manager", "human", "supervisor", "complaint", "speak to someone"],
+            "keywords": ["a human", "a manager", "your manager", "the manager",
+                         "supervisor", "complain", "escalate", "speak to someone"],
             "webhook": "/escalate"
         },
         "order_status": {
-            "keywords": ["where is my order", "track", "shipping", "delivery", "package"],
+            "keywords": ["where is my order", "track", "package"],
             "webhook": "/order-status"
         },
         "return": {
@@ -193,7 +197,7 @@ DOMAIN_INTENTS = {
             "webhook": "/return-request"
         },
         "cancel": {
-            "keywords": ["cancel", "cancel order", "don't want", "stop order"],
+            "keywords": ["cancel", "cancel order", "stop order"],
             "webhook": "/cancel-order"
         }
     },
