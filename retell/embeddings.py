@@ -412,7 +412,9 @@ async def compute_intent_embeddings(domain: str) -> dict:
         else:
             logger.warning(f"Failed to compute embedding for intent '{intent_name}'")
 
-    _intent_embeddings_cache[domain] = result
+    # Cache only a complete result; after any API failure, retry on the next message
+    if len(result) == len(intents):
+        _intent_embeddings_cache[domain] = result
     return result
 
 
