@@ -431,13 +431,12 @@ async def chat(request: web.Request) -> web.StreamResponse:
     # Start tracking conversation
     start_conversation(customer_id, "chat")
 
-    # Persist user message first
-    save_message(customer_id, "user", message, channel="web")
-    track_message(customer_id, "user", "chat")
-
-    # Get history and apply smart summarization if needed
+    # Load prior history BEFORE saving, so the current message isn't in it twice
     history = get_customer_messages(customer_id)
     history = await smart_context_management(history)
+
+    save_message(customer_id, "user", message, channel="web")
+    track_message(customer_id, "user", "chat")
 
     try:
         response = await generate_response(
@@ -596,17 +595,17 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                     greeting_sent = True
                     continue
 
+                # Load prior history BEFORE saving, so the current message isn't in it twice
+                history = get_customer_messages(customer_id)
+                history = await smart_context_management(history)
+                logger.debug(f"History loaded for {customer_id}: {len(history)} messages")
+
                 if last_user_msg:
                     # Sanitize and save user message
                     last_user_msg = sanitize_message(last_user_msg)
                     save_message(customer_id, "user", last_user_msg)
                     track_message(customer_id, "user", "voice")
                     greeting_sent = True  # User spoke, so greeting phase is over
-
-                # Reload history and apply smart summarization
-                history = get_customer_messages(customer_id)
-                history = await smart_context_management(history)
-                logger.debug(f"History loaded for {customer_id}: {len(history)} messages")
 
                 prompt = last_user_msg if last_user_msg else "greet the customer warmly"
 
