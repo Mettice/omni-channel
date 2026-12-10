@@ -54,6 +54,36 @@ class SupabaseKBStore:
         }).execute().data or []
 
 
+class MemoryKBStore:
+    """
+    In-memory store with the same interface. Used by tests and by the retrieval
+    eval: cosine on unit vectors is a dot product, which matched pgvector's
+    scores exactly on the real database (step 3-3 check).
+    """
+
+    def __init__(self):
+        self.rows: dict[tuple[str, str, str], dict] = {}
+
+    def existing(self, domain: str, model: str) -> dict[str, str]:
+        return {s: r["content_hash"] for (d, m, s), r in self.rows.items() if d == domain and m == model}
+
+    def upsert(self, rows: list[dict]) -> None:
+        for r in rows:
+            self.rows[(r["domain"], r["embedding_model"], r["source"])] = dict(r)
+
+    def delete(self, domain: str, model: str, sources: list[str]) -> None:
+        for s in sources:
+            self.rows.pop((domain, model, s), None)
+
+    def match(self, query_embedding: list[float], domain: str, model: str, k: int = 4) -> list[dict]:
+        scored = [
+            {"source": r["source"], "title": r["title"], "content": r["content"],
+             "similarity": sum(a * b for a, b in zip(query_embedding, r["embedding"]))}
+            for (d, m, _), r in self.rows.items() if d == domain and m == model
+        ]
+        return sorted(scored, key=lambda r: r["similarity"], reverse=True)[:max(1, min(k, 20))]
+
+
 def store_from_env(env: Optional[dict] = None) -> SupabaseKBStore:
     import os
     env = os.environ if env is None else env

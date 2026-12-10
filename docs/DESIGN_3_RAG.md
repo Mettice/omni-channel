@@ -122,6 +122,19 @@ I'll write the eval questions **before** tuning anything, with a held-out split,
 - **`KB_MIN_SIMILARITY`** is picked from a threshold sweep on the tuning split, then reported on the held-out split. Never hand-picked.
 - **This runs fully offline** with the local embedder (once its model is downloaded). Answer quality (grounding, citation correctness) needs an LLM, so it belongs to plan item 6.
 
+### Results (step 3-4, local bge-small, run `python evals/retrieval_eval.py`)
+
+| | hit@1 | hit@4 | MRR |
+|---|---|---|---|
+| Tune (19 answerable) | 0.89 | 1.00 | 0.95 |
+| Holdout (10 answerable) | 0.90 | 1.00 | 0.93 |
+
+- **Retrieval is good:** the right section is always in the top 4.
+- **bge query prefix:** tied on MRR. Kept, because without it one follow-up missed when the previous message wasn't added (small sample: 3 follow-ups).
+- **Previous user message in follow-ups:** kept; it's cheap and never hurt.
+- **The similarity gate alone can't separate answerable from unanswerable.** Answerable questions score 0.54-0.78, unanswerable ones 0.51-0.64. Hard negatives ("tour of the Hamburg warehouse", 0.618; "jollof rice recipe", 0.635) score higher than real questions ("the juice tastes strange", 0.540). Best tune accuracy is 0.85 at 0.595, a single point with no margin. Holdout scored 1.00 at that value, but one unanswerable question sat 0.004 below it: that's luck, not a result.
+- **Consequence for step 3-5:** the score gate is a cheap filter for clearly off-topic questions; the prompt rule ("answer only from the sources, else say you don't know") has to do the real work. A reranker (cross-encoder) would give better-separated scores, if the answer eval shows it's needed.
+
 ## 7. Trade-offs to defend
 
 | Choice | Gain | Cost |
