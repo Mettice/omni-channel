@@ -1,0 +1,40 @@
+{"id": "t01", "split": "tune", "type": "answerable", "question": "How many weeks does shipping to Mombasa take?", "expected": ["shipping.md#sea-freight"]}
+{"id": "t02", "split": "tune", "type": "answerable", "question": "Can you bring a pallet to Lyon by truck, and how fast?", "expected": ["shipping.md#land-freight"]}
+{"id": "t03", "split": "tune", "type": "answerable", "question": "Do you do CIF or only FOB?", "expected": ["shipping.md#delivery-terms-incoterms"]}
+{"id": "t04", "split": "tune", "type": "answerable", "question": "Where can I follow my order? My reference is SHP-77120", "expected": ["shipping.md#tracking-a-shipment"]}
+{"id": "t05", "split": "tune", "type": "answerable", "question": "Can you send the goods to my home address?", "expected": ["shipping.md#countries-we-do-not-ship-to"]}
+{"id": "t06", "split": "tune", "type": "answerable", "question": "What's the smallest order I can place?", "expected": ["ordering.md#minimum-order-quantities"]}
+{"id": "t07", "split": "tune", "type": "answerable", "question": "Is it possible to pay with a letter of credit?", "expected": ["ordering.md#payment-terms"]}
+{"id": "t08", "split": "tune", "type": "answerable", "question": "Do you have a price list I can download?", "expected": ["ordering.md#prices-and-currency"]}
+{"id": "t09", "split": "tune", "type": "answerable", "question": "I confirmed an order yesterday but now I need to cancel it", "expected": ["ordering.md#changing-or-cancelling-an-order"]}
+{"id": "t10", "split": "tune", "type": "answerable", "question": "What sizes does your sunflower oil come in?", "expected": ["products.md#cooking-oils"]}
+{"id": "t11", "split": "tune", "type": "answerable", "question": "Are your rice and oils halal?", "expected": ["products.md#certifications"]}
+{"id": "t12", "split": "tune", "type": "answerable", "question": "Can you put our own brand on the detergent?", "expected": ["products.md#private-label"]}
+{"id": "t13", "split": "tune", "type": "answerable", "question": "Half the cartons were wet when the truck arrived", "expected": ["returns.md#reporting-damaged-or-missing-goods"]}
+{"id": "t14", "split": "tune", "type": "answerable", "question": "The juice tastes strange, who do I tell?", "expected": ["returns.md#quality-complaints"]}
+{"id": "t15", "split": "tune", "type": "answerable", "question": "What do I need to qualify as a distributor?", "expected": ["distributors.md#who-can-become-a-distributor"]}
+{"id": "t16", "split": "tune", "type": "answerable", "question": "Can I speak to a real human?", "expected": ["contact.md#talking-to-a-person"]}
+{"id": "t17", "split": "tune", "type": "followup", "previous": "Tell me about becoming a distributor", "question": "How long until I hear back?", "expected": ["distributors.md#how-to-apply", "contact.md#response-times"]}
+{"id": "t18", "split": "tune", "type": "followup", "previous": "Do you sell malt drinks?", "question": "How long do they last?", "expected": ["products.md#beverages"]}
+{"id": "t19", "split": "tune", "type": "followup", "previous": "I want to ship a container to Dubai", "question": "How many weeks would that be?", "expected": ["shipping.md#sea-freight"]}
+{"id": "t20", "split": "tune", "type": "unanswerable", "question": "What is your CEO's name?", "expected": []}
+{"id": "t21", "split": "tune", "type": "unanswerable", "question": "Are you hiring warehouse staff?", "expected": []}
+{"id": "t22", "split": "tune", "type": "unanswerable", "question": "What's your share price today?", "expected": []}
+{"id": "t23", "split": "tune", "type": "unanswerable", "question": "Do you have a mobile app?", "expected": []}
+{"id": "t24", "split": "tune", "type": "unanswerable", "question": "Can I book a tour of the Hamburg warehouse?", "expected": []}
+{"id": "t25", "split": "tune", "type": "unanswerable", "question": "What's your VAT number?", "expected": []}
+{"id": "t26", "split": "tune", "type": "unanswerable", "question": "Give me a recipe for jollof rice", "expected": []}
+{"id": "h01", "split": "holdout", "type": "answerable", "question": "How long does sea freight to Brazil take?", "expected": ["shipping.md#sea-freight"]}
+{"id": "h02", "split": "holdout", "type": "answerable", "question": "Which languages does your support team speak?", "expected": ["contact.md#languages"]}
+{"id": "h03", "split": "holdout", "type": "answerable", "question": "Who pays for insurance under FOB?", "expected": ["returns.md#insurance", "shipping.md#delivery-terms-incoterms"]}
+{"id": "h04", "split": "holdout", "type": "answerable", "question": "When are you open?", "expected": ["company.md#opening-hours", "contact.md#how-to-reach-us"]}
+{"id": "h05", "split": "holdout", "type": "answerable", "question": "Can I send back goods I ordered by mistake?", "expected": ["returns.md#returns-of-unwanted-goods"]}
+{"id": "h06", "split": "holdout", "type": "answerable", "question": "Do you sell maize in bulk?", "expected": ["products.md#agricultural-raw-materials"]}
+{"id": "h07", "split": "holdout", "type": "answerable", "question": "Can we become your only distributor in Ghana?", "expected": ["distributors.md#exclusivity"]}
+{"id": "h08", "split": "holdout", "type": "answerable", "question": "How quickly do you answer a quote request?", "expected": ["ordering.md#how-to-place-an-order", "contact.md#response-times"]}
+{"id": "h09", "split": "holdout", "type": "followup", "previous": "I filed a damage claim last week", "question": "When will you decide?", "expected": ["returns.md#what-happens-after-a-claim", "contact.md#response-times"]}
+{"id": "h10", "split": "holdout", "type": "followup", "previous": "Tell me about your laundry powder", "question": "What pack sizes are there?", "expected": ["products.md#detergents-and-household"]}
+{"id": "h11", "split": "holdout", "type": "unanswerable", "question": "What's the weather like in Rotterdam?", "expected": []}
+{"id": "h12", "split": "holdout", "type": "unanswerable", "question": "How many trucks are in your fleet?", "expected": []}
+{"id": "h13", "split": "holdout", "type": "unanswerable", "question": "Who are your main competitors?", "expected": []}
+{"id": "h14", "split": "holdout", "type": "unanswerable", "question": "Do you sponsor sports events?", "expected": []}
