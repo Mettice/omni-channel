@@ -42,7 +42,9 @@ sequenceDiagram
     P-->>S: chunks + similarity
   end
   alt best similarity < threshold
-    S-->>B: "I don't know — let me connect you to a person." (no LLM call), grounded=false
+    S->>L: system rules (no sources: greet, else don't-know sentence) + history + message
+    L-->>S: greeting, or "I don't know — let me connect you to a person."
+    S-->>B: {response, sources:[], grounded:false}
   else relevant chunks found
     S->>L: system rules + numbered sources + history + message
     L-->>S: answer with [1], [2]
@@ -51,8 +53,8 @@ sequenceDiagram
 ```
 
 - **Search query:** the latest user message plus the previous user message. This handles follow-ups like "and how long does *that* take?" cheaply. Asking an LLM to rewrite the query is better, but it adds a call; do that only if the eval shows follow-ups failing.
-- **Gate 1 (retrieval):** if no chunk reaches `KB_MIN_SIMILARITY`, reply "I don't know…" **without calling the LLM**. This is cheaper, can't hallucinate, and the decision is deterministic and testable.
-- **Gate 2 (prompt):** chunks may be related but not answer the exact question. The prompt says: answer **only** from the sources, cite them as `[n]`, otherwise use the exact don't-know sentence. The server detects that sentence and sets `grounded=false`.
+- **Gate 1 (retrieval):** chunks below `KB_MIN_SIMILARITY` (0.53, low on purpose) are kept **out of the prompt**. *Changed in step 3-5:* the LLM is still called, with no sources and a rule: greet if it's small talk, otherwise use the don't-know sentence. The 3-4 eval showed greetings score 0.53-0.56, the same as off-topic questions, so skipping the LLM would have handed "good morning" to a human. Cost: off-topic messages now use an LLM call. If retrieval fails (database down), the same no-sources path runs, so an outage means "I don't know", never guesses.
+- **Gate 2 (prompt):** chunks may be related but not answer the exact question. The prompt says: answer **only** from the sources, cite them as `[n]`, otherwise use the exact don't-know sentence. `grounded` is true only if the reply cites at least one source and isn't the don't-know sentence; an uncited answer broke the rule and counts as not grounded.
 - **Escalation:** this design only *flags* `grounded=false`. Plan item 5 (handoff) turns it into an escalation.
 - **Voice:** the same retrieval runs, but citations aren't read aloud. The server strips `[n]`, and the prompt asks for "according to our shipping policy…" wording instead.
 

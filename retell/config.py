@@ -80,6 +80,13 @@ TRUSTED_PROXY_HOPS = int(os.environ.get("TRUSTED_PROXY_HOPS", "0") or 0)
 ADMIN_API_KEY = os.environ.get("ADMIN_API_KEY", "")
 ALLOWED_ORIGINS = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()]
 DOMAIN = os.environ.get("DOMAIN", "fmcg")
+# Knowledge base (design 3). Off unless KB_ENABLED=1; needs SUPABASE_SERVICE_ROLE_KEY.
+KB_ENABLED = os.environ.get("KB_ENABLED", "").strip().lower() in ("1", "true", "yes")
+KB_TOP_K = int(os.environ.get("KB_TOP_K", "4") or 4)
+# Low on purpose: only keeps clearly unrelated text out of the prompt; the prompt
+# rule decides "I don't know". 0.53 is for local bge-small (evals/retrieval_eval.py);
+# re-tune it before switching KB_EMBEDDER to openai.
+KB_MIN_SIMILARITY = float(os.environ.get("KB_MIN_SIMILARITY", "0.53") or 0.53)
 
 # === Voice Agent Configuration ===
 # Map of voice IDs to Retell agent configurations

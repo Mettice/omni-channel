@@ -24,6 +24,10 @@ try:
         TRUSTED_PROXY_HOPS,
         ADMIN_API_KEY,
         ALLOWED_ORIGINS,
+        DOMAIN,
+        KB_ENABLED,
+        KB_MIN_SIMILARITY,
+        KB_TOP_K,
         RETELL_AGENT_ID,
         RETELL_API_KEY,
         STREAMING_CHUNK_DELAY,
@@ -46,6 +50,8 @@ try:
         close_http_client
     )
     from .intents import trigger_intent_webhook
+    from .kb.prompting import build_kb_instructions, cited_sources, is_dont_know
+    from .kb.retriever import Retriever, build_search_query
     from .embeddings import detect_intents_hybrid
     from .analytics import (
         start_conversation,
@@ -64,6 +70,10 @@ except ImportError:
         TRUSTED_PROXY_HOPS,
         ADMIN_API_KEY,
         ALLOWED_ORIGINS,
+        DOMAIN,
+        KB_ENABLED,
+        KB_MIN_SIMILARITY,
+        KB_TOP_K,
         RETELL_AGENT_ID,
         RETELL_API_KEY,
         STREAMING_CHUNK_DELAY,
@@ -86,6 +96,8 @@ except ImportError:
         close_http_client
     )
     from intents import trigger_intent_webhook
+    from kb.prompting import build_kb_instructions, cited_sources, is_dont_know
+    from kb.retriever import Retriever, build_search_query
     from embeddings import detect_intents_hybrid
     from analytics import (
         start_conversation,
@@ -533,9 +545,15 @@ async def chat(request: web.Request) -> web.StreamResponse:
     save_message(customer_id, "user", message, channel="web")
     track_message(customer_id, "user", "chat")
 
+    system_prompt = get_system_prompt()
+    passages = None  # None = knowledge base off: old behaviour, no sources in the reply
+    if KB_ENABLED:
+        passages = await _retrieve_passages(message, history)
+        system_prompt += "\n\n" + build_kb_instructions(passages)
+
     try:
         response = await generate_response(
-            [{"role": "system", "content": get_system_prompt()}]
+            [{"role": "system", "content": system_prompt}]
             + history
             + [{"role": "user", "content": message}]
         )
@@ -551,7 +569,50 @@ async def chat(request: web.Request) -> web.StreamResponse:
     # Detect intents using hybrid approach (semantic + keyword)
     asyncio.create_task(_process_intents(customer_id, message, "chat"))
 
-    return _corsify(web.json_response({"response": response}))
+    body = {"response": response}
+    if passages is not None:
+        sources = cited_sources(response, passages)
+        body["sources"] = sources
+        # Grounded = it cited a source and didn't give up. An uncited answer broke the rule.
+        body["grounded"] = bool(sources) and not is_dont_know(response)
+    return _corsify(web.json_response(body))
+
+
+# === Knowledge base ===
+
+_kb_retriever = None
+_kb_lock = asyncio.Lock()
+
+
+async def _get_kb_retriever():
+    """Built on first use: loading the local model takes about a second."""
+    global _kb_retriever
+    async with _kb_lock:
+        if _kb_retriever is None:
+            try:
+                from .kb.embedder import get_embedder
+                from .kb.store import store_from_env
+            except ImportError:
+                from kb.embedder import get_embedder
+                from kb.store import store_from_env
+            embedder = await asyncio.to_thread(get_embedder)
+            _kb_retriever = Retriever(embedder, store_from_env(), DOMAIN,
+                                      k=KB_TOP_K, min_similarity=KB_MIN_SIMILARITY)
+        return _kb_retriever
+
+
+async def _retrieve_passages(message: str, history: list) -> list:
+    """Passages that passed the similarity gate; [] on no match OR on failure."""
+    previous = next((m["content"] for m in reversed(history) if m["role"] == "user"), None)
+    try:
+        retriever = await _get_kb_retriever()
+        result = await retriever.retrieve(build_search_query(message, previous))
+        return result.passages
+    except Exception as e:
+        # Fail safe: with no sources the prompt rule makes the bot say "I don't know"
+        # instead of guessing. A database outage never becomes made-up answers.
+        logger.error(f"Knowledge base retrieval failed: {e}", exc_info=True)
+        return []
 
 
 async def _process_intents(customer_id: str, message: str, channel: str):
