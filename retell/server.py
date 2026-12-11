@@ -53,6 +53,7 @@ try:
     )
     from .intents import trigger_intent_webhook
     from .agent import run_turn
+    from .tools.actions import ActionRunner, action_store_from_env
     from .tools.backends import DemoBackend
     from .tools.registry import tools_for
     from .kb.prompting import CitationStripper, build_kb_instructions, cited_sources, is_dont_know, strip_citations
@@ -104,6 +105,7 @@ except ImportError:
     )
     from intents import trigger_intent_webhook
     from agent import run_turn
+    from tools.actions import ActionRunner, action_store_from_env
     from tools.backends import DemoBackend
     from tools.registry import tools_for
     from kb.prompting import CitationStripper, build_kb_instructions, cited_sources, is_dont_know, strip_citations
@@ -555,8 +557,10 @@ async def chat(request: web.Request) -> web.StreamResponse:
     save_message(customer_id, "user", message, channel="web")
     track_message(customer_id, "user", "chat")
 
-    # Read tools only for now: write tools need the customer's confirmation (step 4-3)
-    tools = [t for t in tools_for(DOMAIN) if t.kind == "read"] if TOOLS_ENABLED else []
+    # Write tools need the action table (confirmations, duplicate protection): without it,
+    # only read tools are offered rather than running writes unprotected.
+    action_store = _get_action_store() if TOOLS_ENABLED else None
+    tools = [t for t in tools_for(DOMAIN) if t.kind == "read" or action_store] if TOOLS_ENABLED else []
     system_prompt = get_system_prompt()
     passages = None  # None = knowledge base off: old behaviour, no sources in the reply
     if KB_ENABLED:
@@ -567,7 +571,11 @@ async def chat(request: web.Request) -> web.StreamResponse:
     tools_used = None  # None = tools off: old behaviour
     try:
         if tools:
-            reply = await run_turn(messages, tools, chat_completion, _get_tool_backend(),
+            runner = _get_tool_backend()
+            if action_store:
+                # One turn = this chat message: a proposal can only be confirmed by a later one
+                runner = ActionRunner(runner, action_store, tools, turn_id=uuid.uuid4().hex)
+            reply = await run_turn(messages, tools, chat_completion, runner,
                                    customer_id=customer_id, domain=DOMAIN)
             response, tools_used = reply.text, reply.tools_used
         else:
@@ -608,6 +616,22 @@ def _get_tool_backend():
     if _tool_backend is None:
         _tool_backend = DemoBackend()
     return _tool_backend
+
+
+_action_store = None
+_action_store_tried = False
+
+
+def _get_action_store():
+    """Supabase tool_actions store, or None if not configured (then: read tools only)."""
+    global _action_store, _action_store_tried
+    if not _action_store_tried:
+        _action_store_tried = True
+        try:
+            _action_store = action_store_from_env()
+        except Exception as e:
+            logger.warning(f"Write tools disabled: {e}")
+    return _action_store
 
 
 # === Knowledge base ===
