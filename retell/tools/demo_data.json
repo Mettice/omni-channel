@@ -1,0 +1,27 @@
+{
+  "_note": "Invented demo data for the fictional fmcg company. Not real shipments or products.",
+  "shipments": {
+    "SHP-48213": {
+      "mode": "sea", "route": "Rotterdam to Lagos", "status": "at sea",
+      "last_event": "Departed Rotterdam on 2026-12-02", "eta": "2026-12-28"
+    },
+    "SHP-51907": {
+      "mode": "land", "route": "Hamburg to Lyon", "status": "delivered",
+      "last_event": "Delivered and signed for on 2026-12-04", "eta": null
+    },
+    "SHP-60022": {
+      "mode": "sea", "route": "Rotterdam to Mombasa", "status": "awaiting vessel",
+      "last_event": "Container loaded at the warehouse on 2026-12-08", "eta": "2027-01-19"
+    },
+    "SHP-61450": {
+      "mode": "sea", "route": "Rotterdam to Tema", "status": "delayed",
+      "last_event": "Held at transhipment port (Algeciras) since 2026-12-06; new vessel being booked", "eta": "2027-01-05"
+    }
+  },
+  "catalogue": [
+    "OIL-SF-1L", "OIL-SF-5L", "OIL-RS-5L", "OIL-PO-20L",
+    "GRN-RICE-5", "GRN-RICE-25",
+    "HH-LP-500G", "HH-LP-2KG", "HH-LP-15KG", "HH-DS-750", "HH-MC-1L",
+    "BEV-MALT-330", "BEV-JUICE-330", "BEV-WATER-1500"
+  ]
+}
