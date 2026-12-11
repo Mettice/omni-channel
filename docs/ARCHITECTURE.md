@@ -77,7 +77,7 @@ flowchart TB
 ### 3a. One web chat message — `chat()` at `retell/server.py:395`
 
 1. **Rate limit** by client IP, 30 requests per minute, in memory (`server.py:89`, `:401`).
-2. **Identify the customer** from the signed session token (`Authorization: Bearer …`), never from the body: a missing or bad token gets a 401 (added in design 2e; see [DESIGN_2E_SESSIONS.md](DESIGN_2E_SESSIONS.md)). Then parse the JSON; message max 2,000 characters.
+2. **Identify the customer** from the signed session token (`Authorization: Bearer …`), never from the body: a missing or bad token gets a 401. Then parse the JSON; message max 2,000 characters.
 3. **Sanitize**: strip control characters (`:137`, `:424`).
 4. **Start metrics** for this customer (`start_conversation`, `:428`).
 5. **Load history**: last 10 messages for this customer from Supabase (`:432`, `db.py:44`).

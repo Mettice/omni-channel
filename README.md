@@ -39,7 +39,7 @@ Intent detection is scored on hand-labeled sets, including **holdout sets writte
 
 \*Share of messages with no intent that still fired a webhook. Before tuning, the fmcg holdout was at 57%.
 
-The semantic and hybrid scores are not measured yet. Answer quality (accuracy, grounding) has no eval yet; see the [upgrade plan](docs/UPGRADE_PLAN.md).
+The semantic and hybrid scores are not measured yet. Answer quality (accuracy, grounding) has no eval yet.
 
 ## Quick start
 
@@ -168,7 +168,7 @@ This is a working prototype, not production-ready yet. The main gaps, each verif
 - **Anonymous customers only:** sessions are server-issued and signed, so a client can't pose as another *browser*, but nothing ties a session to a real logged-in person yet.
 - **In-memory rate limiting, synchronous database calls,** and an analytics dashboard that stays empty.
 
-Each has a planned fix with tests and effort: **[docs/UPGRADE_PLAN.md](docs/UPGRADE_PLAN.md)**.
+Each has a planned fix with tests.
 
 ## Recording the demo
 
@@ -184,8 +184,7 @@ Then replace the note at the top with `![Demo](docs/demo.gif)`.
 ## Docs
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how it works
-- [docs/UPGRADE_PLAN.md](docs/UPGRADE_PLAN.md) — verified findings and the plan
-- [docs/LEARNING.md](docs/LEARNING.md) — concepts, interview questions, stories
+- [docs/kb/](docs/kb/) — the sample knowledge base the bot answers from
 
 ## License
 

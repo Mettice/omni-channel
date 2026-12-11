@@ -1,6 +1,6 @@
 # Knowledge base
 
-The documents the bot retrieves answers from (design 3, [DESIGN_3_RAG.md](../DESIGN_3_RAG.md)).
+The documents the bot retrieves answers from (retrieval with citations, code in `retell/kb/`).
 One folder per domain; `scripts/ingest_kb.py` chunks and embeds them.
 
 ## ⚠️ Sample content

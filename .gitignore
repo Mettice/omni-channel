@@ -36,3 +36,9 @@ evals/.cache/
 
 # Downloaded models (scripts/download_kb_model.py)
 /.cache/
+
+# Private notes (design docs, plan, interview prep): kept locally, not published
+/docs/*
+!/docs/ARCHITECTURE.md
+!/docs/kb/
+!/docs/demo.gif
