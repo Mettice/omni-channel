@@ -50,7 +50,7 @@ try:
         close_http_client
     )
     from .intents import trigger_intent_webhook
-    from .kb.prompting import build_kb_instructions, cited_sources, is_dont_know
+    from .kb.prompting import CitationStripper, build_kb_instructions, cited_sources, is_dont_know, strip_citations
     from .kb.retriever import Retriever, build_search_query
     from .embeddings import detect_intents_hybrid
     from .analytics import (
@@ -96,7 +96,7 @@ except ImportError:
         close_http_client
     )
     from intents import trigger_intent_webhook
-    from kb.prompting import build_kb_instructions, cited_sources, is_dont_know
+    from kb.prompting import CitationStripper, build_kb_instructions, cited_sources, is_dont_know, strip_citations
     from kb.retriever import Retriever, build_search_query
     from embeddings import detect_intents_hybrid
     from analytics import (
@@ -605,14 +605,48 @@ async def _retrieve_passages(message: str, history: list) -> list:
     """Passages that passed the similarity gate; [] on no match OR on failure."""
     previous = next((m["content"] for m in reversed(history) if m["role"] == "user"), None)
     try:
+        started = time.perf_counter()
         retriever = await _get_kb_retriever()
         result = await retriever.retrieve(build_search_query(message, previous))
+        logger.info(f"KB retrieval {(time.perf_counter() - started) * 1000:.0f} ms, "
+                    f"best {result.best:.3f}, {len(result.passages)} passages")
         return result.passages
     except Exception as e:
         # Fail safe: with no sources the prompt rule makes the bot say "I don't know"
         # instead of guessing. A database outage never becomes made-up answers.
         logger.error(f"Knowledge base retrieval failed: {e}", exc_info=True)
         return []
+
+
+class _CitationStrippingWS:
+    """Wraps the Retell socket so streamed [n] citations are removed before Retell speaks them."""
+
+    def __init__(self, ws):
+        self._ws = ws
+        self._stripper = CitationStripper()
+
+    async def send_str(self, data: str):
+        event = json.loads(data)
+        if "content" not in event:
+            return await self._ws.send_str(data)
+        if event.get("content_complete"):
+            tail = self._stripper.flush()
+            if tail:
+                await self._ws.send_str(json.dumps({**event, "content": tail, "content_complete": False}))
+            return await self._ws.send_str(data)
+        text = self._stripper.feed(event["content"])
+        if text:
+            await self._ws.send_str(json.dumps({**event, "content": text}))
+
+
+async def _warm_up_kb(app):
+    """Load the embedding model at startup, so the first caller doesn't wait for it."""
+    if KB_ENABLED:
+        try:
+            await _get_kb_retriever()
+            logger.info("Knowledge base ready")
+        except Exception as e:
+            logger.error(f"Knowledge base warm-up failed (will retry on first message): {e}")
 
 
 async def _process_intents(customer_id: str, message: str, channel: str):
@@ -775,15 +809,23 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
 
                 try:
                     # Build messages: system + history + current user message
-                    messages = [{"role": "system", "content": get_system_prompt()}]
+                    system_prompt = get_system_prompt()
+                    out = ws
+                    if KB_ENABLED and last_user_msg:
+                        passages = await _retrieve_passages(last_user_msg, history)
+                        system_prompt += "\n\n" + build_kb_instructions(passages, voice=True)
+                        out = _CitationStrippingWS(ws)  # never speak "[1]", even if the LLM writes it
+                    messages = [{"role": "system", "content": system_prompt}]
                     messages.extend(history)
                     messages.append({"role": "user", "content": prompt})
 
                     response = await generate_response_streaming(
                         messages,
-                        ws,
+                        out,
                         response_id
                     )
+                    if out is not ws:
+                        response = strip_citations(response)  # save what was actually spoken
 
                     # Calculate response time
                     response_time_ms = (time.time() - request_start) * 1000
@@ -874,6 +916,7 @@ def create_app() -> web.Application:
 
     # Register shutdown handler
     app.on_shutdown.append(on_shutdown)
+    app.on_startup.append(_warm_up_kb)
 
     return app
 
