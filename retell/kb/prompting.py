@@ -40,12 +40,21 @@ _CITE_VOICE = ("- This is a phone call: never say source numbers or use brackets
                "topic naturally instead, e.g. \"according to our shipping policy\".")
 
 
-def build_kb_instructions(passages: list[Passage], voice: bool = False) -> str:
+# With tools (design 4), live data like a shipment's status is in no document:
+# without this line the rules above would make the bot refuse instead of looking it up.
+_TOOLS_LINE = (f"\n- You also have tools for live data (e.g. shipment status). If a tool fits, use it; "
+               f"facts from a tool result count as sources and need no [n]. Only if no source and no "
+               f"tool can answer, reply exactly: \"{DONT_KNOW}\"")
+
+
+def build_kb_instructions(passages: list[Passage], voice: bool = False,
+                          tools_available: bool = False) -> str:
+    extra = _TOOLS_LINE if tools_available else ""
     if not passages:
-        return _NO_SOURCES
+        return _NO_SOURCES + extra
     blocks = [f"[{i}] {_fence_safe(p.title)}\n{_fence_safe(p.content)}"
               for i, p in enumerate(passages, start=1)]
-    rules = _RULES.replace("{cite}", _CITE_VOICE if voice else _CITE_CHAT)
+    rules = _RULES.replace("{cite}", _CITE_VOICE if voice else _CITE_CHAT) + extra
     return rules + "\n\n<sources>\n" + "\n\n".join(blocks) + "\n</sources>"
 
 

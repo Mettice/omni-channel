@@ -87,6 +87,8 @@ KB_TOP_K = int(os.environ.get("KB_TOP_K", "4") or 4)
 # rule decides "I don't know". 0.53 is for local bge-small (evals/retrieval_eval.py);
 # re-tune it before switching KB_EMBEDDER to openai.
 KB_MIN_SIMILARITY = float(os.environ.get("KB_MIN_SIMILARITY", "0.53") or 0.53)
+# Tool calling (design 4). Off unless TOOLS_ENABLED=1. Tools run on invented demo data.
+TOOLS_ENABLED = os.environ.get("TOOLS_ENABLED", "").strip().lower() in ("1", "true", "yes")
 
 # === Voice Agent Configuration ===
 # Map of voice IDs to Retell agent configurations

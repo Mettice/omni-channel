@@ -88,6 +88,7 @@ python scripts/ingest_kb.py --domain fmcg
 | `SUPABASE_SERVICE_ROLE_KEY` | for the knowledge base | Server-only key that bypasses RLS; `kb_chunks` has RLS on with no policies. **Never put it in a frontend** |
 | `KB_EMBEDDER` | no | `local` (default, free, needs `requirements-dev.txt`) or `openai` |
 | `KB_ENABLED` | no | `1` turns on grounded answers: `/chat` adds numbered sources to the prompt and returns `sources` and `grounded` |
+| `TOOLS_ENABLED` | no | `1` lets the LLM call tools (fmcg: shipment tracking) on **invented demo data**; `/chat` returns `tools_used` |
 | `KB_MIN_SIMILARITY`, `KB_TOP_K` | no | Default `0.53` and `4`. The threshold is for local bge-small; re-tune with `evals/retrieval_eval.py` before using `openai` |
 | `RETELL_API_KEY` | for voice | Creating web calls |
 | `RETELL_AGENT_ID` | for voice | Your Retell agent (has a default, but set your own) |

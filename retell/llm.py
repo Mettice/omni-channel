@@ -41,14 +41,23 @@ async def close_http_client():
 
 
 async def generate_response(messages: list) -> str:
+    """Non-streaming text reply for the chat endpoint (no tools)."""
+    return (await chat_completion(messages))["content"]
+
+
+async def chat_completion(messages: list, tools: Optional[list] = None, tool_choice: str = "auto") -> dict:
     """
-    Non-streaming response generation for chat endpoint.
+    One non-streaming chat completion. Returns the assistant message as OpenAI
+    sends it: {"role", "content", "tool_calls"?}. With tools, the model may
+    answer with tool_calls instead of text (design 4).
 
     Args:
         messages: List of OpenAI-format messages
+        tools: Optional OpenAI tool schemas
+        tool_choice: "auto" (model decides) or "none" (must answer with text)
 
     Returns:
-        Generated response text
+        The assistant message dict
 
     Raises:
         RuntimeError: If API key not set or API call fails
@@ -67,6 +76,9 @@ async def generate_response(messages: list) -> str:
         "messages": messages,
         "max_tokens": MAX_TOKENS
     }
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = tool_choice
 
     try:
         res = await client.post(
@@ -94,7 +106,7 @@ async def generate_response(messages: list) -> str:
     if not choices:
         raise RuntimeError(f"OpenAI response missing choices: {data}")
 
-    return choices[0]["message"]["content"]
+    return choices[0]["message"]
 
 
 async def generate_response_streaming(messages: list, ws, response_id: int) -> str:

@@ -28,6 +28,7 @@ try:
         KB_ENABLED,
         KB_MIN_SIMILARITY,
         KB_TOP_K,
+        TOOLS_ENABLED,
         RETELL_AGENT_ID,
         RETELL_API_KEY,
         STREAMING_CHUNK_DELAY,
@@ -45,11 +46,15 @@ try:
         delete_call_mapping
     )
     from .llm import (
+        chat_completion,
         generate_response,
         generate_response_streaming,
         close_http_client
     )
     from .intents import trigger_intent_webhook
+    from .agent import run_turn
+    from .tools.backends import DemoBackend
+    from .tools.registry import tools_for
     from .kb.prompting import CitationStripper, build_kb_instructions, cited_sources, is_dont_know, strip_citations
     from .kb.retriever import Retriever, build_search_query
     from .embeddings import detect_intents_hybrid
@@ -74,6 +79,7 @@ except ImportError:
         KB_ENABLED,
         KB_MIN_SIMILARITY,
         KB_TOP_K,
+        TOOLS_ENABLED,
         RETELL_AGENT_ID,
         RETELL_API_KEY,
         STREAMING_CHUNK_DELAY,
@@ -91,11 +97,15 @@ except ImportError:
         delete_call_mapping
     )
     from llm import (
+        chat_completion,
         generate_response,
         generate_response_streaming,
         close_http_client
     )
     from intents import trigger_intent_webhook
+    from agent import run_turn
+    from tools.backends import DemoBackend
+    from tools.registry import tools_for
     from kb.prompting import CitationStripper, build_kb_instructions, cited_sources, is_dont_know, strip_citations
     from kb.retriever import Retriever, build_search_query
     from embeddings import detect_intents_hybrid
@@ -545,18 +555,23 @@ async def chat(request: web.Request) -> web.StreamResponse:
     save_message(customer_id, "user", message, channel="web")
     track_message(customer_id, "user", "chat")
 
+    # Read tools only for now: write tools need the customer's confirmation (step 4-3)
+    tools = [t for t in tools_for(DOMAIN) if t.kind == "read"] if TOOLS_ENABLED else []
     system_prompt = get_system_prompt()
     passages = None  # None = knowledge base off: old behaviour, no sources in the reply
     if KB_ENABLED:
         passages = await _retrieve_passages(message, history)
-        system_prompt += "\n\n" + build_kb_instructions(passages)
+        system_prompt += "\n\n" + build_kb_instructions(passages, tools_available=bool(tools))
 
+    messages = [{"role": "system", "content": system_prompt}] + history + [{"role": "user", "content": message}]
+    tools_used = None  # None = tools off: old behaviour
     try:
-        response = await generate_response(
-            [{"role": "system", "content": system_prompt}]
-            + history
-            + [{"role": "user", "content": message}]
-        )
+        if tools:
+            reply = await run_turn(messages, tools, chat_completion, _get_tool_backend(),
+                                   customer_id=customer_id, domain=DOMAIN)
+            response, tools_used = reply.text, reply.tools_used
+        else:
+            response = await generate_response(messages)
     except Exception as e:
         return _server_error("Sorry, I couldn't answer just now. Please try again.", detail=str(e))
 
@@ -570,12 +585,29 @@ async def chat(request: web.Request) -> web.StreamResponse:
     asyncio.create_task(_process_intents(customer_id, message, "chat"))
 
     body = {"response": response}
+    if tools_used is not None:
+        body["tools_used"] = tools_used
     if passages is not None:
         sources = cited_sources(response, passages)
         body["sources"] = sources
-        # Grounded = it cited a source and didn't give up. An uncited answer broke the rule.
-        body["grounded"] = bool(sources) and not is_dont_know(response)
+        # Grounded = based on a cited source or a successful tool result, and didn't give up.
+        # An answer with neither broke the rules.
+        used_tool = any(t["ok"] for t in (tools_used or []))
+        body["grounded"] = (bool(sources) or used_tool) and not is_dont_know(response)
     return _corsify(web.json_response(body))
+
+
+# === Tools ===
+
+_tool_backend = None
+
+
+def _get_tool_backend():
+    """Demo backend (invented fixture data). The n8n backend comes in step 4-5."""
+    global _tool_backend
+    if _tool_backend is None:
+        _tool_backend = DemoBackend()
+    return _tool_backend
 
 
 # === Knowledge base ===
