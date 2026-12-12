@@ -29,6 +29,8 @@ try:
         KB_MIN_SIMILARITY,
         KB_TOP_K,
         TOOLS_ENABLED,
+        TOOL_BACKEND,
+        N8N_WEBHOOK_BASE,
         RETELL_AGENT_ID,
         RETELL_API_KEY,
         STREAMING_CHUNK_DELAY,
@@ -55,7 +57,7 @@ try:
     from .intents import trigger_intent_webhook
     from .agent import run_turn
     from .tools.actions import ActionRunner, action_store_from_env
-    from .tools.backends import DemoBackend
+    from .tools.backends import DemoBackend, N8nBackend
     from .tools.registry import tools_for
     from .kb.prompting import CitationStripper, build_kb_instructions, cited_sources, is_dont_know, strip_citations
     from .kb.retriever import Retriever, build_search_query
@@ -82,6 +84,8 @@ except ImportError:
         KB_MIN_SIMILARITY,
         KB_TOP_K,
         TOOLS_ENABLED,
+        TOOL_BACKEND,
+        N8N_WEBHOOK_BASE,
         RETELL_AGENT_ID,
         RETELL_API_KEY,
         STREAMING_CHUNK_DELAY,
@@ -108,7 +112,7 @@ except ImportError:
     from intents import trigger_intent_webhook
     from agent import run_turn
     from tools.actions import ActionRunner, action_store_from_env
-    from tools.backends import DemoBackend
+    from tools.backends import DemoBackend, N8nBackend
     from tools.registry import tools_for
     from kb.prompting import CitationStripper, build_kb_instructions, cited_sources, is_dont_know, strip_citations
     from kb.retriever import Retriever, build_search_query
@@ -608,10 +612,16 @@ _tool_backend = None
 
 
 def _get_tool_backend():
-    """Demo backend (invented fixture data). The n8n backend comes in step 4-5."""
+    """Demo (invented fixture data) or n8n, chosen by TOOL_BACKEND."""
     global _tool_backend
     if _tool_backend is None:
-        _tool_backend = DemoBackend()
+        if TOOL_BACKEND == "n8n":
+            if not N8N_WEBHOOK_BASE:
+                # Tools then answer "not available": never fall back to invented data
+                logger.error("TOOL_BACKEND=n8n but N8N_WEBHOOK_BASE is not set")
+            _tool_backend = N8nBackend(N8N_WEBHOOK_BASE)
+        else:
+            _tool_backend = DemoBackend()
     return _tool_backend
 
 

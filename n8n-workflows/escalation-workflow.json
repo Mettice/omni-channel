@@ -10,7 +10,10 @@
       },
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2.1,
-      "position": [0, 0],
+      "position": [
+        0,
+        0
+      ],
       "id": "webhook-escalate",
       "name": "Escalation Webhook",
       "webhookId": "escalate"
@@ -21,32 +24,26 @@
           "assignments": [
             {
               "id": "1",
-              "name": "player_id",
-              "value": "={{ $json.body.player_id }}",
+              "name": "customer_id",
+              "value": "={{ String($json.body.customer_id).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
               "type": "string"
             },
             {
               "id": "2",
-              "name": "message",
-              "value": "={{ $json.body.message }}",
+              "name": "reference",
+              "value": "={{ String($json.body.reference || 'none').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
               "type": "string"
             },
             {
               "id": "3",
-              "name": "channel",
-              "value": "={{ $json.body.channel }}",
+              "name": "reason",
+              "value": "={{ String($json.body.args?.reason || $json.body.intent || 'other').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
               "type": "string"
             },
             {
               "id": "4",
-              "name": "intent",
-              "value": "={{ $json.body.intent }}",
-              "type": "string"
-            },
-            {
-              "id": "5",
-              "name": "timestamp",
-              "value": "={{ new Date().toISOString() }}",
+              "name": "summary",
+              "value": "={{ String($json.body.args?.summary || $json.body.message || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
               "type": "string"
             }
           ]
@@ -55,75 +52,25 @@
       },
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
-      "position": [220, 0],
+      "position": [
+        220,
+        0
+      ],
       "id": "set-fields",
       "name": "Extract Fields"
     },
     {
       "parameters": {
-        "url": "=https://dsoywpytpvxqpxiugopq.supabase.co/rest/v1/player_sessions?player_id=eq.{{ $json.player_id }}&order=created_at.desc&limit=5",
-        "sendHeaders": true,
-        "headerParameters": {
-          "parameters": [
-            {
-              "name": "apikey",
-              "value": "YOUR_SUPABASE_KEY"
-            },
-            {
-              "name": "Authorization",
-              "value": "Bearer YOUR_SUPABASE_KEY"
-            }
-          ]
-        },
-        "options": {}
-      },
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.3,
-      "position": [440, 0],
-      "id": "fetch-history",
-      "name": "Fetch Recent History"
-    },
-    {
-      "parameters": {
-        "method": "POST",
-        "url": "=https://dsoywpytpvxqpxiugopq.supabase.co/rest/v1/escalations",
-        "sendHeaders": true,
-        "headerParameters": {
-          "parameters": [
-            {
-              "name": "apikey",
-              "value": "YOUR_SUPABASE_KEY"
-            },
-            {
-              "name": "Authorization",
-              "value": "Bearer YOUR_SUPABASE_KEY"
-            },
-            {
-              "name": "Content-Type",
-              "value": "application/json"
-            }
-          ]
-        },
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={\n  \"player_id\": \"{{ $('Extract Fields').item.json.player_id }}\",\n  \"channel\": \"{{ $('Extract Fields').item.json.channel }}\",\n  \"reason\": \"{{ $('Extract Fields').item.json.message }}\",\n  \"status\": \"pending\",\n  \"conversation_summary\": \"{{ JSON.stringify($json) }}\"\n}",
-        "options": {}
-      },
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.3,
-      "position": [660, 0],
-      "id": "create-escalation",
-      "name": "Create Escalation Record"
-    },
-    {
-      "parameters": {
         "channel": "#support-escalations",
-        "text": "=:rotating_light: *New Escalation*\n\n*Player ID:* {{ $('Extract Fields').item.json.player_id }}\n*Channel:* {{ $('Extract Fields').item.json.channel }}\n*Message:* {{ $('Extract Fields').item.json.message }}\n*Time:* {{ $('Extract Fields').item.json.timestamp }}",
+        "text": "=:rotating_light: *New escalation* {{ $json.reference }}\n\n*Customer:* {{ $json.customer_id }}\n*Reason:* {{ $json.reason }}\n*Summary:* {{ $json.summary }}",
         "otherOptions": {}
       },
       "type": "n8n-nodes-base.slack",
       "typeVersion": 2.2,
-      "position": [660, 200],
+      "position": [
+        440,
+        0
+      ],
       "id": "slack-notify",
       "name": "Notify Slack",
       "credentials": {
@@ -136,16 +83,19 @@
     {
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={ \"status\": \"escalated\", \"message\": \"Support team notified\" }",
+        "responseBody": "={{ JSON.stringify({ status: 'escalated', ticket_ref: $('Extract Fields').item.json.reference }) }}",
         "options": {
           "responseCode": 200
         }
       },
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.5,
-      "position": [880, 0],
+      "position": [
+        660,
+        0
+      ],
       "id": "respond",
-      "name": "Respond Success"
+      "name": "Respond"
     }
   ],
   "connections": {
@@ -164,22 +114,6 @@
       "main": [
         [
           {
-            "node": "Fetch Recent History",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Fetch Recent History": {
-      "main": [
-        [
-          {
-            "node": "Create Escalation Record",
-            "type": "main",
-            "index": 0
-          },
-          {
             "node": "Notify Slack",
             "type": "main",
             "index": 0
@@ -187,11 +121,11 @@
         ]
       ]
     },
-    "Create Escalation Record": {
+    "Notify Slack": {
       "main": [
         [
           {
-            "node": "Respond Success",
+            "node": "Respond",
             "type": "main",
             "index": 0
           }

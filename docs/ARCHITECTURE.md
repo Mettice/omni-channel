@@ -69,7 +69,7 @@ flowchart TB
 | `retell/config.py` | Loads `.env`; per-domain system prompts, keyword intents, greetings, voices |
 | `widget.js` | Floating chat bubble for any website; random session ID in `localStorage` |
 | `admin.html` | Dashboard for analytics and domain configs (demo only) |
-| `n8n-workflows/` | 6 importable workflows: escalation, calendar booking, GHL CRM, Twilio SMS, bonus lookup, lead-gen |
+| `n8n-workflows/` | 8 importable workflows: escalation, quote request, shipment tracking (template), calendar booking, GHL CRM, Twilio SMS, bonus lookup, lead-gen |
 | `migrations/` | SQL to create the Supabase tables |
 
 ## 3. Request traces
@@ -175,7 +175,7 @@ There is no row-level security (RLS), no foreign keys and no retention policy in
 | `domain_configs` | Prompt, greeting, colours per domain; seeded with 6 domains | admin `/api/domains` POST/PUT | admin list only. **The bot does not read it**: prompts come from `config.py`. |
 | `analytics_daily_stats` + `aggregate_daily_stats()` | Daily roll-up for fast dashboards | the SQL function, if scheduled with a cron job | nothing in the app |
 
-The n8n escalation workflow also writes to an `escalations` table that no migration creates.
+Escalations made through the `escalate_to_human` tool are logged in `tool_actions` (migration 004). The n8n escalation workflow only posts to Slack; it doesn't use the database.
 
 ## 5. Intent detection and n8n webhooks
 

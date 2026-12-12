@@ -8,13 +8,21 @@ failures ("no such shipment") are returned as {"error": ...}, not raised, so
 the model can explain them to the customer.
 
 DemoBackend: invented fixture data (demo_data.json), no network. Honest for a
-portfolio demo, and the tests run offline. N8nBackend (webhooks) comes in
-step 4-5.
+portfolio demo, and the tests run offline.
+
+N8nBackend: one n8n webhook per tool (n8n-workflows/).
 """
 import hashlib
 import json
 import os
-from typing import Protocol
+from typing import NamedTuple, Optional, Protocol
+
+import httpx
+
+try:
+    from ..config import DOMAIN, WEBHOOK_TIMEOUT, logger
+except ImportError:  # flat import mode (python retell/server.py)
+    from config import DOMAIN, WEBHOOK_TIMEOUT, logger
 
 DEMO_DATA = os.path.join(os.path.dirname(__file__), "demo_data.json")
 
@@ -55,3 +63,69 @@ class DemoBackend:
 
     def _escalate_to_human(self, args: dict, key: str) -> dict:
         return {"status": "escalated", "ticket_ref": _ref("T", key)}
+
+
+class N8nTool(NamedTuple):
+    path: str
+    ref_prefix: Optional[str]   # None = read tool
+    done_status: Optional[str]  # a write is done only if the workflow answers this status
+
+
+N8N_TOOLS = {
+    "track_shipment": N8nTool("/track-shipment", None, None),
+    "request_quote": N8nTool("/request-quote", "Q", "submitted"),
+    "escalate_to_human": N8nTool("/escalate", "T", "escalated"),
+}
+MAX_REPLY_BYTES = 4096  # the reply goes into the prompt
+
+
+class N8nBackend:
+    """
+    POSTs {tool, customer_id, args, reference, domain} and returns the workflow's JSON.
+
+    Never retries. After a timeout on a write nobody knows whether it happened, so the
+    model is told exactly that. The reference is made here and sent along: the customer
+    gets one that staff can search for even when the reply is lost.
+    """
+
+    def __init__(self, base_url: str, timeout: float = WEBHOOK_TIMEOUT, transport=None):
+        self._base, self._timeout, self._transport = base_url.rstrip("/"), timeout, transport
+
+    async def run(self, tool: str, args: dict, customer_id: str, idempotency_key: str) -> dict:
+        spec = N8N_TOOLS.get(tool)
+        if spec is None:
+            return {"error": f"Tool {tool} is not available"}
+        unavailable = {"error": "This service is not available right now. Nothing was sent. "
+                                "Offer to connect the customer to a person."}
+        if not self._base:
+            return unavailable
+
+        body = {"tool": tool, "customer_id": customer_id, "args": args, "domain": DOMAIN}
+        failed = unavailable
+        if spec.ref_prefix:
+            body["reference"] = _ref(spec.ref_prefix, idempotency_key)
+            failed = {"error": f"No confirmation came back, so it is not known whether the request went through. "
+                               f"Tell the customer this, give them reference {body['reference']}, "
+                               f"and do not say it was sent."}
+        try:
+            async with httpx.AsyncClient(transport=self._transport, timeout=self._timeout) as client:
+                res = await client.post(self._base + spec.path, json=body,
+                                        headers={"Idempotency-Key": idempotency_key})
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            logger.error(f"n8n tool {tool}: cannot connect: {type(e).__name__}")
+            return unavailable
+        except httpx.HTTPError as e:
+            logger.error(f"n8n tool {tool}: no reply: {type(e).__name__}")
+            return failed
+        if 400 <= res.status_code < 500:  # refused before the workflow ran, e.g. 404 = not active
+            logger.error(f"n8n tool {tool}: HTTP {res.status_code}")
+            return unavailable
+
+        try:
+            result = res.json() if res.status_code == 200 and len(res.content) <= MAX_REPLY_BYTES else None
+        except ValueError:
+            result = None
+        if isinstance(result, dict) and ("error" in result or spec.done_status in (None, result.get("status"))):
+            return result
+        logger.error(f"n8n tool {tool}: unusable reply (HTTP {res.status_code}, {len(res.content)} bytes)")
+        return failed

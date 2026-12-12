@@ -90,11 +90,12 @@ python scripts/ingest_kb.py --domain fmcg
 | `KB_EMBEDDER` | no | `local` (default, free, needs `requirements-dev.txt`) or `openai` |
 | `KB_ENABLED` | no | `1` turns on grounded answers: `/chat` adds numbered sources to the prompt and returns `sources` and `grounded` |
 | `TOOLS_ENABLED` | no | `1` lets the LLM call tools on **invented demo data**: shipment tracking, plus quote requests (asks the customer first) and escalation when `SUPABASE_SERVICE_ROLE_KEY` is set and migration 004 has run. Works in chat (`/chat` returns `tools_used`) and in voice calls |
+| `TOOL_BACKEND` | no | Where tools run: `demo` (default, invented data) or `n8n` (the three tool workflows [below](#n8n-workflows), at `N8N_WEBHOOK_BASE`) |
 | `KB_MIN_SIMILARITY`, `KB_TOP_K` | no | Default `0.53` and `4`. The threshold is for local bge-small; re-tune with `evals/retrieval_eval.py` before using `openai` |
 | `RETELL_API_KEY` | for voice | Creating web calls |
 | `RETELL_AGENT_ID` | for voice | Your Retell agent (has a default, but set your own) |
 | `DOMAIN` | no | Industry config; default `fmcg` |
-| `N8N_WEBHOOK_BASE` | no | Base URL for intent webhooks; no webhooks fire if unset |
+| `N8N_WEBHOOK_BASE` | for n8n | Base URL for intent webhooks and for tools with `TOOL_BACKEND=n8n`; no webhooks fire if unset |
 | `ADMIN_API_KEY` | for admin | Bearer key for `/api/analytics/*` and `/api/domains`. Unset = those APIs return 503. Enter it in `admin.html` → Settings |
 | `LLM_WS_SECRET` | for voice | Secret path segment in the Retell WebSocket URL (see [Voice locally](#voice-locally)). Unset = voice socket returns 503 |
 | `SESSION_SECRET` | yes | Signs customer session tokens from `POST /session`. Unset = sessions return 503 |
@@ -145,12 +146,16 @@ Import from [`n8n-workflows/`](n8n-workflows/):
 
 | Workflow | Webhook path | Does |
 |---|---|---|
-| `escalation-workflow.json` | `/escalate` | Loads recent history, creates an escalation record, posts to Slack |
+| `escalation-workflow.json` | `/escalate` | Tool `escalate_to_human` and the escalate intent: posts to Slack, then confirms |
+| `request-quote-workflow.json` | `/request-quote` | Tool `request_quote`: posts to a Slack sales channel, then confirms |
+| `track-shipment-workflow.json` | `/track-shipment` | Tool `track_shipment`: template, put in your own tracking API |
 | `calendar-booking.json` | `/book-appointment` | Books via Google Calendar |
 | `ghl-integration.json` | `/ghl-contact` | Syncs a contact to GoHighLevel |
 | `bonus-status-workflow.json` | `/bonus-status` | iGaming bonus lookup |
 | `twilio-sms.json` | `/send-sms`, `/missed-call` | SMS via Twilio |
 | `lead-gen-pipeline.json` | — (scheduled) | Daily lead scraping to Notion, with email |
+
+After importing, choose your Slack credential and channels, then activate the workflow. The webhooks have no authentication yet, so keep their URLs private.
 
 Intent configs reference 19 webhook paths, but only the 4 intent paths above have workflows. For `fmcg`, only `/escalate` does.
 
