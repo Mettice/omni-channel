@@ -31,7 +31,8 @@ flowchart TB
 
   CFG[config.py<br/>env, prompts, keywords, greetings]
   LLM[llm.py<br/>OpenAI gpt-4o, normal + streaming]
-  TOOLS[agent.py + tools/<br/>tool loop, confirmation, run once]
+  GRAPH[graph.py + agent.py<br/>LangGraph: route, search, tool loop]
+  TOOLS[tools/<br/>confirmation, run once]
   DB[db.py<br/>Supabase history + call mappings]
   EMB[embeddings.py<br/>hybrid intent detection]
   INT[intents.py<br/>fires one n8n webhook]
@@ -47,12 +48,12 @@ flowchart TB
   DEMO --> CALL --> RT
   RT <--> WS
   ADM --> API
-  CHAT & WS --> LLM --> OAI
-  CHAT & WS -->|TOOLS_ENABLED| TOOLS --> N8N
+  CHAT & WS --> GRAPH --> LLM --> OAI
+  GRAPH -->|TOOLS_ENABLED| TOOLS --> N8N
   TOOLS --> SB
   CHAT & WS --> DB --> SB
   CHAT & WS --> ANA --> SB
-  CHAT & WS -. asyncio.create_task .-> PI
+  CHAT & WS -. "asyncio.create_task" .-> PI
   PI --> EMB --> OAI
   PI --> INT --> N8N
   API --> SB
@@ -64,6 +65,9 @@ flowchart TB
 | File | Job |
 |---|---|
 | `retell/server.py` | HTTP and WebSocket routes, validation, rate limiting, CORS, static files |
+| `retell/graph.py` | One turn of the conversation, as a LangGraph graph ([3c](#3c-the-conversation-graph--retellgraphpy)) |
+| `retell/agent.py` | The model and tools loop, as a second graph |
+| `retell/dialogue.py`, `retell/handoff.py` | Rules that need no model: silence, repeats, goodbyes, the open question, handing over to a person |
 | `retell/llm.py` | Calls OpenAI chat completions; streaming version sends tokens straight to Retell |
 | `retell/db.py` | Reads/writes `player_sessions` and `call_mappings` in Supabase |
 | `retell/embeddings.py` | Intent detection: semantic (embeddings) plus keyword matching |
@@ -86,7 +90,7 @@ flowchart TB
 4. **Start metrics** for this customer (`start_conversation`, `:428`).
 5. **Load history**: last 20 messages for this customer from Supabase (`:432`, `db.py:44`).
 6. **Save the user message** (`:434`). Done *after* loading, so it isn't sent twice (fixed in `225ea94`).
-7. **Call the LLM** with `system prompt + history + user message` (`:438`, `llm.py:43`). gpt-4o, max 150 tokens.
+7. **Run the graph** ([3c](#3c-the-conversation-graph--retellgraphpy)). Its `agent` node calls the LLM with `system prompt + history + user message` (`:438`, `llm.py:43`). gpt-4o, max 150 tokens.
 8. **Save the reply** and record response time (`:450-451`).
 9. **Start intent detection in the background** (`asyncio.create_task`, `:454`). The reply does not wait for it.
 10. **Return** `{"response": ...}` (`:456`).
@@ -163,6 +167,92 @@ sequenceDiagram
 ```
 
 **One thing to notice:** the streaming call is awaited inside the `async for msg in ws` loop. While a reply is streaming, the server can't read the next Retell event. So if the caller interrupts (barge-in), the old answer keeps streaming until it's done.
+
+### 3c. The conversation graph — `retell/graph.py`
+
+Chat and calls both run one turn through this LangGraph graph. Dotted arrows are choices; solid arrows always happen. The diagrams are drawn from the code by `python scripts/draw_graph.py`, and a test fails if they are out of date.
+
+<!-- graph:conversation -->
+```mermaid
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	route(route)
+	check_in(check_in)
+	goodbye(goodbye)
+	repeat(repeat)
+	handoff(handoff)
+	retrieve(retrieve)
+	agent(agent)
+	check_reply(check_reply)
+	remember(remember)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> route;
+	agent --> check_reply;
+	check_reply --> remember;
+	retrieve --> agent;
+	route -.-> check_in;
+	route -.-> goodbye;
+	route -.-> handoff;
+	route -.-> repeat;
+	route -.-> retrieve;
+	check_in --> __end__;
+	goodbye --> __end__;
+	handoff --> __end__;
+	remember --> __end__;
+	repeat --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+```
+<!-- /graph:conversation -->
+
+| Node | Job | Calls the model? |
+|---|---|---|
+| `route` | Chooses the path, with plain rules (`dialogue.py`, `handoff.py`) | No |
+| `check_in` | Calls only: "Are you still there?" when the caller goes quiet | No |
+| `goodbye` | Calls only: says goodbye and hangs up, after a second silence or "that's all, bye" | No |
+| `repeat` | Calls only: says the last reply again | No |
+| `handoff` | Asks for a contact, reads a phone number back, or opens a ticket | No |
+| `retrieve` | Searches the knowledge base | No |
+| `agent` | Runs the second graph below | Yes |
+| `check_reply` | On a second "I don't know" in a row, asks for a contact | No |
+| `remember` | Notes the open question and the stage | No |
+
+The `agent` node runs the tool loop (`retell/agent.py`), at most three rounds of tools:
+
+<!-- graph:agent -->
+```mermaid
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	model(model)
+	tools(tools)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> model;
+	model -.-> __end__;
+	model -.-> tools;
+	tools --> model;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+```
+<!-- /graph:agent -->
+
+| Node | Job |
+|---|---|
+| `model` | Asks the LLM for an answer or for tools |
+| `tools` | Checks and runs each tool the LLM asked for |
+
+The graph decides what runs next. It is not the safety guard: a customer's confirmation and "run only once" are enforced by `tools/actions.py` and its database table.
 
 ## 4. Data model
 
