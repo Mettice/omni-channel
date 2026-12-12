@@ -246,6 +246,8 @@ The semantic baseline is not measured yet (the OpenAI account has no credit).
 
 **On a call**, those messages are loaded once, at the start. The call itself comes from Retell's transcript, not from our saved replies: a saved reply may be one the caller talked over and never heard. The transcript isn't cut, so a detour can't push out a quantity.
 
+**The open question** is the one thing the LangGraph checkpointer remembers between messages (`graph.py`), under one `thread_id` per call or chat customer. If the customer asks something else, the model is told once to come back to it. It is kept in memory, so a restart forgets it, and several server processes wouldn't share it.
+
 **What `smart_context_management` was, and why it's gone.** `summarization.py` tried to summarize older history with gpt-4o-mini when the history passed 4,000 estimated tokens and 20 messages. With the 10-message window of that time, neither condition could ever be met, so it never ran. If it had run, it would have made an extra LLM call on every turn, because the summary was never stored. Its fallback also kept a raw message as if it were a summary. It was removed in `c64176b`.
 
 **If long memory is needed later:** store a rolling summary per customer in the database, and update it in the background after each reply. Then the prompt is `system + stored summary + last N messages`, with no extra latency.

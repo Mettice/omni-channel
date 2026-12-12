@@ -16,7 +16,7 @@ for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "
     os.environ[_k] = ""
 
 from retell.dialogue import CHECK_IN, GOODBYE  # noqa: E402
-from retell.graph import CHAT_GRAPH, ChatContext, ChatState, run_chat_turn  # noqa: E402
+from retell.graph import CHAT_GRAPH, ChatContext, ChatState, forget, run_chat_turn  # noqa: E402
 from retell.handoff import ASK_REPLY, SECOND_MISS_REPLY, VOICE_ASK_REPLY, VOICE_SECOND_MISS  # noqa: E402
 from retell.kb.prompting import DONT_KNOW_OFFER  # noqa: E402
 from retell.kb.retriever import Passage  # noqa: E402
@@ -28,7 +28,7 @@ TOOLS = tools_for("fmcg")
 SHIPPING = Passage("shipping.md#sea", "Sea freight", "Lagos takes 3 to 4 weeks.", 0.8)
 MISSED = [{"role": "user", "content": "a tour?"}, {"role": "assistant", "content": DONT_KNOW_OFFER}]
 ASKED = [{"role": "user", "content": "I want a manager"}, {"role": "assistant", "content": ASK_REPLY}]
-NORMAL = ["route", "retrieve", "agent", "check_reply"]
+NORMAL = ["route", "retrieve", "agent", "check_reply", "remember"]
 
 
 class FakeVoice:
@@ -65,15 +65,18 @@ class GraphTest(unittest.IsolatedAsyncioTestCase):
         runner = ActionRunner(DemoBackend(), MemoryActionStore(), TOOLS, turn_id="t1",
                               customer_words=["ana@example.com"])
         values = dict(customer_id="c1", domain="fmcg", system_prompt="You are Omni.", tools=TOOLS,
-                      can_escalate=True, runner=runner, complete=complete, plain=plain, retrieve=retrieve)
+                      can_escalate=True, runner=runner, complete=complete, plain=plain, retrieve=retrieve,
+                      thread_id="test", turn_id="t1")
         return ChatContext(**{**values, **changes})
 
     async def send(self, message, history=(), earlier=(), state_in={}, **changes):
         """Returns (nodes that ran, final state)."""
         ctx = self.context(**changes)
         ran, state = [], {}
+        await forget("test")  # each test starts a new conversation
         async for step in CHAT_GRAPH.astream({"history": list(history), "message": message, "earlier": list(earlier), **state_in},
-                                             context=ctx, stream_mode="updates"):
+                                             context=ctx, stream_mode="updates", durability="exit",
+                                             config={"configurable": {"thread_id": "test"}}):
             for node, update in step.items():
                 ran.append(node)
                 state.update(update or {})
@@ -128,11 +131,12 @@ class ChatGraphTest(GraphTest):
             ("route", "check_in", True), ("route", "goodbye", True), ("route", "repeat", True),
             ("check_in", "__end__", False), ("goodbye", "__end__", False), ("repeat", "__end__", False),
             ("handoff", "__end__", False), ("retrieve", "agent", False), ("agent", "check_reply", False),
-            ("check_reply", "__end__", False)})
+            ("check_reply", "remember", False), ("remember", "__end__", False)})
 
     def test_identity_is_not_part_of_the_state(self):
         self.assertEqual(set(ChatState.__annotations__),
-                         {"earlier", "history", "message", "silent", "last_reply", "next", "handoff", "passages",
+                         {"earlier", "history", "message", "silent", "last_reply", "next", "handoff", "ask_again",
+                          "passages", "waiting", "stage", "open",
                           "response", "tools_used", "end_call"})
 
 

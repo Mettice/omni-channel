@@ -125,3 +125,33 @@ def wants_to_end(message: str, last_agent: str) -> bool:
     if _HAS_AGREES.search(message) and not no:
         return False  # "yes, bye" to "Shall I send it?": hanging up would lose the request
     return bye or (done and "connect you to a person" in last)
+
+
+# --- The open question ---
+
+# Added to the prompt only when it applies, so the prompt itself stays short. The question is not
+# quoted: it is already in the conversation, and model text doesn't belong in the system prompt.
+OPEN_QUESTION_NOTE = (
+    "Open question: the customer has not answered your last question yet. Answer their message first, then ask "
+    "that question again once, in a few words. If their message already answers it, carry on instead.")
+
+_SENTENCE_END = re.compile(r"(?<=[.!?])(?<!e\.g\.)(?<!i\.e\.)\s+")
+_NOT_OPEN = re.compile(r"anything else|\bhelp you\b|\b(?:can|may) i help\b|connect you to a person|still there", re.IGNORECASE)
+_SIDE_QUESTION = re.compile(
+    r"\W*(?:(?:and|but|ok|okay|so|sorry|wait|well|actually|first)\W+)*"
+    r"(?:how|what|when|where|which|who|why|can|could|do|does|is|are|will)\b", re.IGNORECASE)
+
+
+def open_question(reply: str) -> str:
+    """The last question in our reply that needs an answer, or "". Polite ones don't."""
+    questions = [s for s in _SENTENCE_END.split(reply.strip()) if s.endswith("?")]
+    return questions[-1] if questions and not _NOT_OPEN.search(questions[-1]) else ""
+
+
+def is_side_question(message: str) -> bool:
+    """Probably a question instead of an answer. Only a hint: the model sees the message and decides."""
+    return message.rstrip().endswith("?") or bool(_SIDE_QUESTION.match(message))
+
+
+def was_heard(question: str, history: list[dict]) -> bool:
+    return _letters(question) in _letters(" ".join(m["content"] for m in history if m["role"] == "assistant"))

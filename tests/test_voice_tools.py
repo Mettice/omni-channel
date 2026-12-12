@@ -29,8 +29,8 @@ for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "
 
 from aiohttp.test_utils import make_mocked_request  # noqa: E402
 
-from retell import llm, server  # noqa: E402
-from retell.dialogue import CHECK_IN, GOODBYE  # noqa: E402
+from retell import graph, llm, server  # noqa: E402
+from retell.dialogue import CHECK_IN, GOODBYE, OPEN_QUESTION_NOTE  # noqa: E402
 from retell.handoff import VOICE_ASK_REPLY  # noqa: E402
 from retell.kb.prompting import DONT_KNOW_OFFER  # noqa: E402
 from retell.tools.actions import MemoryActionStore  # noqa: E402
@@ -337,6 +337,23 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
         self.script = [says("Are you there?")]
         await self.call([("user", "yes"), ("agent", "Shall I send the quote?")])
         self.assertEqual(self.conversation(), [("user", "yes"), ("assistant", "Shall I send the quote?")])
+
+    # --- Returning to an open question (design 6, step 5) ---
+
+    async def test_a_side_question_comes_back_to_the_open_one_once(self):
+        terms = "Which delivery terms would you like?"
+        self.script = [says(terms), says(f"Three weeks. {terms}"), says("Yes.")]
+        t = [("user", "quote me 200 cartons")]
+        second = t + [("agent", terms), ("user", "how long does shipping take")]
+        await self.call(t, second, second + [("agent", f"Three weeks. {terms}"), ("user", "do you sell rice")])
+        self.assertEqual([OPEN_QUESTION_NOTE in r["messages"][0]["content"] for r in self.requests],
+                         [False, True, False])
+        self.assertNotIn("call1", repr(dict(graph.CHECKPOINTS.storage)))  # forgotten when the call ends
+
+    async def test_the_call_ending_mid_question_forgets_it(self):
+        self.script = [says("Which delivery terms would you like?")]
+        await self.call([("user", "quote me 200 cartons")])
+        self.assertNotIn("call1", repr(dict(graph.CHECKPOINTS.storage)))
 
     # --- The start of a call, as Retell's docs describe it ---
 

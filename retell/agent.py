@@ -37,6 +37,7 @@ MAX_CALLS_PER_ROUND = 5   # the model may ask for several tools at once; cap it
 class AgentReply:
     text: str
     tools_used: list = field(default_factory=list)  # [{"name", "ok"}], for the response and logs
+    waiting: bool = False  # a tool needs the customer's yes before it runs
 
 
 class AgentState(TypedDict):
@@ -98,7 +99,7 @@ AGENT_GRAPH = (
     .add_edge(START, "model")
     .add_conditional_edges("model", _after_model, ["tools", END])
     .add_edge("tools", "model")
-    .compile()
+    .compile(checkpointer=False)  # never save messages, even if the graph that calls this one saves its state
 )
 
 
@@ -114,7 +115,9 @@ async def run_turn(messages: list, tools: list[Tool], complete, backend,
         # Backstop only: `rounds` ends the loop first. LangGraph's own default is about 10,000 steps
         config={"recursion_limit": 2 * max_rounds + 2},
     )
-    return AgentReply(state["messages"][-1]["content"] or "", state["tools_used"])
+    statuses = [json.loads(m["content"]).get("status") for m in state["messages"] if m["role"] == "tool"]
+    waiting = bool({"needs_confirmation", "waiting_for_customer"} & set(statuses))
+    return AgentReply(state["messages"][-1]["content"] or "", state["tools_used"], waiting)
 
 
 def idempotency_key(customer_id: str, tool: str, args: dict) -> str:

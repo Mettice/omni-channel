@@ -56,7 +56,7 @@ try:
     )
     from .intents import trigger_intent_webhook
     from .dialogue import VOICE_FILLER
-    from .graph import ChatContext, run_chat_turn
+    from .graph import ChatContext, forget, run_chat_turn
     from .handoff import voice_turns
     from .tools.actions import ActionRunner, action_store_from_env
     from .tools.backends import DemoBackend, N8nBackend
@@ -113,7 +113,7 @@ except ImportError:
     )
     from intents import trigger_intent_webhook
     from dialogue import VOICE_FILLER
-    from graph import ChatContext, run_chat_turn
+    from graph import ChatContext, forget, run_chat_turn
     from handoff import voice_turns
     from tools.actions import ActionRunner, action_store_from_env
     from tools.backends import DemoBackend, N8nBackend
@@ -570,17 +570,20 @@ async def chat(request: web.Request) -> web.StreamResponse:
     tools = _offered_tools()
     # One turn = this chat message: a proposal can only be confirmed by a later one
     customer_words = [m["content"] for m in history if m["role"] == "user"] + [message]
-    runner = _tool_runner(_get_tool_backend(), tools, turn_id=uuid.uuid4().hex,
+    turn_id = uuid.uuid4().hex
+    runner = _tool_runner(_get_tool_backend(), tools, turn_id=turn_id,
                           customer_words=customer_words) if tools else None
     try:
         turn = await run_chat_turn(history, message, ChatContext(
             customer_id=customer_id, domain=DOMAIN, system_prompt=get_system_prompt(),
             tools=tools, can_escalate=_can_escalate(tools), runner=runner,
             complete=chat_completion, plain=generate_response,
-            retrieve=_retrieve_passages if KB_ENABLED else None))
+            retrieve=_retrieve_passages if KB_ENABLED else None,
+            thread_id=f"chat:{customer_id}", turn_id=turn_id))
     except Exception as e:
         return _server_error("Sorry, I couldn't answer just now. Please try again.", detail=str(e))
     response, tools_used = turn["response"], turn["tools_used"]
+    logger.info(f"Stage: {turn['stage']}")
 
     # Calculate response time
     response_time_ms = (time.time() - request_start) * 1000
@@ -996,8 +999,9 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                     out = _CitationStrippingWS(ws) if search else ws
                     tools = _offered_tools() if not silent else []
                     reply = _VoiceReply(out, response_id)
+                    turn_id = _voice_turn_id(call_id, transcript)
                     runner = _tool_runner(_FillerBackend(_get_tool_backend(), reply), tools,
-                                          turn_id=_voice_turn_id(call_id, transcript)) if tools else None
+                                          turn_id=turn_id) if tools else None
                     # `said` is empty when the caller said nothing new: repeating an old "yes" after
                     # a new question would look like the answer to it
                     turn = await run_chat_turn(heard, said, ChatContext(
@@ -1005,7 +1009,8 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                         tools=tools, can_escalate=_can_escalate(tools), runner=runner,
                         complete=reply.complete,
                         plain=lambda messages: generate_response_streaming(messages, out, response_id),
-                        retrieve=_retrieve_passages if search else None, voice=reply),
+                        retrieve=_retrieve_passages if search else None,
+                        thread_id=f"call:{call_id}", turn_id=turn_id, voice=reply),
                         earlier=earlier, silent=silent, last_reply=last_reply)
                     if turn["tools_used"] is not None:  # None: generate_response_streaming has finished it
                         await reply.finish(end_call=turn.get("end_call", False))
@@ -1019,7 +1024,8 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                     # Calculate response time
                     response_time_ms = (time.time() - request_start) * 1000
 
-                    logger.info(f"Streamed response ({len(response)} characters)")
+                    logger.info(f"Streamed response ({len(response)} characters), "
+                                f"stage: {turn.get('stage', 'unchanged')}")
                     save_message(customer_id, "agent", response)
                     track_message(customer_id, "agent", "voice", response_time_ms=response_time_ms)
 
@@ -1035,7 +1041,8 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
     except Exception as e:
         logger.error(f"WebSocket error: {e}", exc_info=True)
     finally:
-        # Clean up the mapping
+        # Clean up the mapping, and what the graph remembered
+        await forget(f"call:{call_id}")
         if call_id:
             delete_call_mapping(call_id)
         logger.info(f"Call ended: {customer_id}")
