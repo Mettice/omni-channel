@@ -31,6 +31,7 @@ flowchart TB
 
   CFG[config.py<br/>env, prompts, keywords, greetings]
   LLM[llm.py<br/>OpenAI gpt-4o, normal + streaming]
+  TOOLS[agent.py + tools/<br/>tool loop, confirmation, run once]
   DB[db.py<br/>Supabase history + call mappings]
   EMB[embeddings.py<br/>hybrid intent detection]
   INT[intents.py<br/>fires one n8n webhook]
@@ -47,6 +48,8 @@ flowchart TB
   RT <--> WS
   ADM --> API
   CHAT & WS --> LLM --> OAI
+  CHAT & WS -->|TOOLS_ENABLED| TOOLS --> N8N
+  TOOLS --> SB
   CHAT & WS --> DB --> SB
   CHAT & WS --> ANA --> SB
   CHAT & WS -. asyncio.create_task .-> PI
@@ -178,6 +181,19 @@ There is no row-level security (RLS), no foreign keys and no retention policy in
 Escalations made through the `escalate_to_human` tool are logged in `tool_actions` (migration 004). The n8n escalation workflow only posts to Slack; it doesn't use the database.
 
 ## 5. Intent detection and n8n webhooks
+
+There are two ways to act on what a customer wants, and only one is active at a time:
+
+| | Tools (`TOOLS_ENABLED=1`) | Intent webhooks |
+|---|---|---|
+| Who decides | The model, during the reply | A detector, after the reply |
+| Sees the result | Yes | No |
+| Asks first | Yes, for quotes | No |
+| Used when | The domain has write tools and the `tool_actions` table is configured | Every other case |
+
+With write tools on, detected intents are still saved to `analytics_intents`, but their webhooks don't fire: both would escalate the same message. With read tools only, the webhooks stay on, because they are then the only way to reach a person.
+
+The rest of this section describes the intent path.
 
 ```mermaid
 flowchart LR

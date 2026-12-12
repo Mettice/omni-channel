@@ -798,14 +798,19 @@ async def _warm_up_kb(app):
 
 
 async def _process_intents(customer_id: str, message: str, channel: str):
-    """Process intents using hybrid detection and trigger webhooks."""
+    """
+    Record detected intents, and trigger their webhooks unless the model has write tools:
+    it then escalates itself, and a webhook on top would do it twice. Read tools alone
+    can't reach a person, so the webhooks stay on.
+    """
     try:
+        model_can_act = any(t.kind == "write" for t in _offered_tools())
         # Use semantic detection first, fall back to keywords
         detected_intents = await detect_intents_hybrid(message)
 
         for intent_name, confidence, webhook_path in detected_intents:
             # Fire this intent's own webhook once; record whether it actually succeeded
-            triggered = await trigger_intent_webhook(
+            triggered = False if model_can_act else await trigger_intent_webhook(
                 customer_id, message, channel, intent_name, webhook_path
             )
             track_intent(customer_id, intent_name, confidence, webhook_triggered=triggered)

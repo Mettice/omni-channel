@@ -10,6 +10,7 @@ Run: python -m unittest discover -s tests
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -19,6 +20,7 @@ for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "
 import httpx  # noqa: E402
 
 from retell import intents, server  # noqa: E402
+from retell.tools.actions import MemoryActionStore  # noqa: E402
 
 BASE = "https://n8n.test/webhook"
 
@@ -44,7 +46,7 @@ class FakeAsyncClient:
         return FakeResponse()
 
 
-class IntentWebhookTest(unittest.IsolatedAsyncioTestCase):
+class _IntentWebhookCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         FakeAsyncClient.posts = []
         self.tracked = []
@@ -72,6 +74,8 @@ class IntentWebhookTest(unittest.IsolatedAsyncioTestCase):
             return results
         server.detect_intents_hybrid = fake
 
+
+class IntentWebhookTest(_IntentWebhookCase):
     async def test_each_detected_intent_fires_its_webhook_once(self):
         # "zzz" matches no keywords, so only the detector's output should matter.
         self._detect([("escalate", 0.82, "/escalate"), ("bonus", 0.5, "/bonus")])
@@ -102,6 +106,31 @@ class IntentWebhookTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(FakeAsyncClient.posts, [])
         self.assertEqual(self.tracked, [("escalate", False)])
+
+
+class WebhooksWithToolsTest(_IntentWebhookCase):
+    """
+    When the model can act through write tools, the webhook would do the same action
+    twice. Without them it is still the only way to reach a person.
+    """
+
+    async def posts(self, tools_on, domain="fmcg", store=None):
+        FakeAsyncClient.posts, self.tracked[:] = [], []
+        self._detect([("escalate", 0.82, "/escalate")])
+        with mock.patch.object(server, "TOOLS_ENABLED", tools_on), mock.patch.object(server, "DOMAIN", domain), \
+                mock.patch.object(server, "_get_action_store", lambda: store):
+            await server._process_intents("u1", "I want a manager", "chat")
+        return len(FakeAsyncClient.posts)
+
+    async def test_write_tools_replace_the_webhook_but_the_intent_is_still_tracked(self):
+        self.assertEqual(await self.posts(True, store=MemoryActionStore()), 0)
+        self.assertEqual(self.tracked, [("escalate", False)])
+
+    async def test_webhook_still_fires_without_write_tools(self):
+        self.assertEqual(await self.posts(False, store=MemoryActionStore()), 1)  # tools off
+        self.assertEqual(await self.posts(True, store=None), 1)  # no action table: read tools only
+        self.assertEqual(await self.posts(True, domain="ecommerce", store=MemoryActionStore()), 1)  # no tools there
+        self.assertEqual(self.tracked, [("escalate", True)])
 
 
 if __name__ == "__main__":

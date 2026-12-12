@@ -9,7 +9,8 @@ An AI customer-support agent that answers by **web chat** and **voice calls**, s
 - **Chat:** `demo.html` (full page) or `widget.js` (a chat bubble you can embed on any site).
 - **Voice:** browser calls through [Retell AI](https://www.retellai.com/). Replies stream token by token from GPT-4o, so speech starts early.
 - **Shared memory:** the last 10 messages per customer, stored in Supabase, used by both channels.
-- **Intent → action:** hybrid intent detection (keywords plus embeddings) posts one webhook per detected intent to n8n.
+- **Tools** (opt-in, `fmcg`): the model can track a shipment, request a quote and escalate to a person, in chat and in calls. The server makes sure a quote is confirmed in a later message and runs once.
+- **Intent → action:** without write tools, hybrid intent detection (keywords plus embeddings) posts one webhook per detected intent to n8n. With them, intents are only recorded.
 - **Domains:** one industry per deployment, set with `DOMAIN`: `fmcg` (default), `ecommerce`, `igaming`, `healthcare`, `fintech`, `realestate`, `generic`.
 
 ## Architecture
@@ -170,8 +171,8 @@ Step-by-step: [`.agents/workflows/deploy.md`](.agents/workflows/deploy.md).
 
 This is a working prototype, not production-ready yet. The main gaps, each verified in the code:
 
-- **No knowledge retrieval:** answers come only from the system prompt.
-- **Actions are fire-and-forget:** the model never sees webhook results.
+- **Not tested with a live LLM yet:** the knowledge base and tools are off by default. Retrieval and the server's rules are tested, but not how gpt-4o uses them.
+- **Tools run on invented data by default,** and only `fmcg` has tools. Other domains use fire-and-forget intent webhooks.
 - **Anonymous customers only:** sessions are server-issued and signed, so a client can't pose as another *browser*, but nothing ties a session to a real logged-in person yet.
 - **In-memory rate limiting, synchronous database calls,** and an analytics dashboard that stays empty.
 
