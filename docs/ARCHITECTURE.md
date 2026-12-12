@@ -69,7 +69,8 @@ flowchart TB
 | `retell/embeddings.py` | Intent detection: semantic (embeddings) plus keyword matching |
 | `retell/intents.py` | Posts one detected intent to its n8n webhook |
 | `retell/analytics.py` | Message/intent metrics to Supabase; active conversations in memory |
-| `retell/config.py` | Loads `.env`; per-domain system prompts, keyword intents, greetings, voices |
+| `prompts/fmcg/`, `retell/prompts.py` | Versioned `fmcg` prompt and greeting, and their loader. Rules added for the knowledge base and tools are in `retell/kb/prompting.py` and aren't versioned here |
+| `retell/config.py` | Loads `.env`; per-domain system prompts (except `fmcg`), keyword intents, greetings, voices |
 | `widget.js` | Floating chat bubble for any website; random session ID in `localStorage` |
 | `admin.html` | Dashboard for analytics and domain configs (demo only) |
 | `n8n-workflows/` | 8 importable workflows: escalation, quote request, shipment tracking (template), calendar booking, GHL CRM, Twilio SMS, bonus lookup, lead-gen |

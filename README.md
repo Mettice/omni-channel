@@ -95,6 +95,7 @@ python scripts/ingest_kb.py --domain fmcg
 | `KB_MIN_SIMILARITY`, `KB_TOP_K` | no | Default `0.53` and `4`. The threshold is for local bge-small; re-tune with `evals/retrieval_eval.py` before using `openai` |
 | `RETELL_API_KEY` | for voice | Creating web calls |
 | `RETELL_AGENT_ID` | for voice | Your Retell agent (has a default, but set your own) |
+| `PROMPT_VERSION` | no | Use an older or newer prompt, e.g. `v1`, without a code change. Only `fmcg` has versions: [changelog](prompts/fmcg/CHANGELOG.md) |
 | `DOMAIN` | no | Industry config; default `fmcg` |
 | `N8N_WEBHOOK_BASE` | for n8n | Base URL for intent webhooks and for tools with `TOOL_BACKEND=n8n`; no webhooks fire if unset |
 | `ADMIN_API_KEY` | for admin | Bearer key for `/api/analytics/*` and `/api/domains`. Unset = those APIs return 503. Enter it in `admin.html` → Settings |
@@ -103,7 +104,7 @@ python scripts/ingest_kb.py --domain fmcg
 | `TRUSTED_PROXY_HOPS` | on Railway | Proxies in front of the server (Railway = `1`). Rate limiting uses the IP they add to `X-Forwarded-For`. Default `0` ignores the header |
 | `ALLOWED_ORIGINS` | recommended | Comma-separated browser origins allowed to call the API. Unset = any origin (`*`) |
 
-`CUSTOM_GREETING` and `CUSTOM_SYSTEM_PROMPT` in the template are **not read by the code yet**. Prompts and greetings live in [`retell/config.py`](retell/config.py).
+`CUSTOM_GREETING` and `CUSTOM_SYSTEM_PROMPT` in the template are **not read by the code yet**. The `fmcg` prompt and greeting live in [`prompts/fmcg/`](prompts/fmcg/); the other domains' in [`retell/config.py`](retell/config.py).
 
 ### Voice locally
 
