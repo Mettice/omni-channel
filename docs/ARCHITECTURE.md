@@ -119,13 +119,15 @@ sequenceDiagram
 
 Before the call: the browser calls `POST /create-call` with its session token; the customer ID comes from the token. The server asks Retell for a web call, stores `call_id → customer_id` in `call_mappings` (`:383`), and returns an access token. The browser starts the call with the Retell SDK. Retell then opens a WebSocket to `/llm-websocket/<LLM_WS_SECRET>/{call_id}`; without the right secret the handshake is refused (403).
 
+When the socket opens, the server asks for the call details, sets two silence reminders, and sends the greeting as reply 0. Retell doesn't ask for the greeting.
+
 Inside the WebSocket loop:
 
-1. **`call_details`** (`:535`): read `customer_id` from the call metadata; load what was said before this call, once.
+1. **`call_details`** (`:535`): read `customer_id` from the call metadata; load what was said before this call, once, and save the greeting.
 2. **`ping_pong`** (`:554`): reply to keep-alive.
 3. **`update_only`** (`:562`): transcript update, ignore.
 4. **`response_required`** (`:566`): the user finished speaking.
-   - No user text yet → stream the greeting word by word (`:586`, `stream_text_to_retell` at `:478`).
+   - No user text yet → say the greeting again: a new request discards older replies, so it may not have been heard.
    - Otherwise: save the user's words, call OpenAI **with streaming** (`:614`, `llm.py:100`). Each token is sent to Retell as it arrives, so speech can start early.
    - Save the full reply, then start background intent detection (`:628`).
    - "Say that again" and "that's all, bye" are answered by code, without the model (`dialogue.py`). A goodbye sets `end_call`, and Retell hangs up once it has been spoken.
@@ -142,9 +144,11 @@ sequenceDiagram
   participant L as OpenAI gpt-4o (stream)
   participant I as _process_intents (background)
 
-  U->>R: speaks
+  R->>S: opens the WebSocket
+  S-->>R: config, silence reminders, greeting (reply 0)
   R->>S: call_details {metadata.customer_id}
   S->>DB: load last 20 messages from before the call
+  U->>R: speaks
   R->>S: response_required {transcript, response_id}
   S->>DB: insert user words
   S->>L: system + earlier messages + Retell transcript (stream=True)

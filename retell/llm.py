@@ -127,6 +127,7 @@ async def generate_response_streaming(messages: list, ws, response_id: int) -> s
     """
     async def send(text: str):
         await ws.send_str(json.dumps({
+            "response_type": "response",
             "response_id": response_id,
             "content": text,
             "content_complete": False
@@ -136,6 +137,7 @@ async def generate_response_streaming(messages: list, ws, response_id: int) -> s
 
     # Send completion signal to Retell
     await ws.send_str(json.dumps({
+        "response_type": "response",
         "response_id": response_id,
         "content": "",
         "content_complete": True

@@ -83,6 +83,17 @@ class StreamCompletionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(msg["tool_calls"][0]["function"]["arguments"]), {"reference": "SHP-48213"})
         self.assertEqual(self.sent["tool_choice"], "none")
 
+    async def test_replies_without_tools_have_their_type_too(self):
+        async def complete(messages, on_text):
+            await on_text("Hello")
+            return {"role": "assistant", "content": "Hello"}
+
+        ws = FakeWS([])
+        with mock.patch.object(llm, "stream_completion", complete):
+            await llm.generate_response_streaming([], ws, 3)
+        self.assertEqual([(e["response_type"], e["content_complete"]) for e in map(json.loads, ws.sent)],
+                         [("response", False), ("response", True)])
+
 
 class VoiceTurnIdTest(unittest.TestCase):
     def turn(self, *roles):
@@ -126,6 +137,7 @@ def says(text):
 class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.rows, self.requests, self.script = [], [], []
+        self.savers = []
         self.saved, self.loads = [], []  # messages from before the call; whose were loaded
         self.store, self.backend = MemoryActionStore(), CountingBackend()
 
@@ -141,10 +153,10 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
             return None
 
         for name, value in {
-            "LLM_WS_SECRET": "s3cret", "KB_ENABLED": False, "TOOLS_ENABLED": True,
+            "LLM_WS_SECRET": "s3cret", "STREAMING_CHUNK_DELAY": 0, "KB_ENABLED": False, "TOOLS_ENABLED": True,
             "stream_completion": stream_completion,
             "_get_tool_backend": lambda: self.backend, "_get_action_store": lambda: self.store,
-            "save_message": lambda cid, role, msg, channel="voice": self.rows.append((role, msg)),
+            "save_message": self.save,
             "get_customer_messages": self.load, "get_call_mapping": lambda c: "c_" + "V" * 22,
             "delete_call_mapping": lambda c: True, "start_conversation": lambda *a, **k: None,
             "track_message": lambda *a, **k: None, "_process_intents": noop,
@@ -152,6 +164,10 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
             patcher = mock.patch.object(server, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def save(self, customer_id, role, message, channel="voice"):
+        self.savers.append(customer_id)
+        self.rows.append((role, message))
 
     def load(self, customer_id):
         """Like the database: it also returns what this call has saved so far."""
@@ -165,22 +181,23 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
     async def call(self, *transcripts, first=()):
         """
         One response_required per transcript (reminder_required if it ends with SILENCE).
-        Returns the spoken text of each reply.
+        Returns the spoken text of each reply. The greeting is reply 0, so the first answer is 1.
         """
         ws = FakeWS([*first] + [{
             "interaction_type": "reminder_required" if t and t[-1] == SILENCE else "response_required",
-            "response_id": i, "transcript": [{"role": u[0], "content": u[1]} for u in t if u != SILENCE],
+            "response_id": i + 1, "transcript": [{"role": u[0], "content": u[1]} for u in t if u != SILENCE],
         } for i, t in enumerate(transcripts)])
         with mock.patch.object(server.web, "WebSocketResponse", lambda *a, **k: ws):
             await server.llm_websocket(make_mocked_request(
                 "GET", "/llm-websocket/s3cret/call1", match_info={"secret": "s3cret", "call_id": "call1"}))
-        sent = [json.loads(s) for s in ws.sent]
-        self.settings = [e["agent_config"] for e in sent if e.get("response_type") == "update_agent"]
-        self.events = [e for e in sent if "response_id" in e]
-        for i in range(len(transcripts)):
+        self.sent = [json.loads(s) for s in ws.sent]
+        self.settings = [e["agent_config"] for e in self.sent if e.get("response_type") == "update_agent"]
+        self.events = [e for e in self.sent if "response_id" in e]
+        for i in range(len(transcripts) + 1):
             done = [e["content_complete"] for e in self.events if e["response_id"] == i]
             self.assertEqual((done.count(True), done[-1]), (1, True))  # completed exactly once, at the end
-        return ["".join(e["content"] for e in self.events if e["response_id"] == i) for i in range(len(transcripts))]
+        return ["".join(e["content"] for e in self.events if e["response_id"] == i)
+                for i in range(1, len(transcripts) + 1)]
 
     async def test_filler_then_answer_and_only_the_answer_is_saved(self):
         self.script = [asks("track_shipment", {"reference": "SHP-48213"}), says("It is at sea.")]
@@ -321,10 +338,40 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
         await self.call([("user", "yes"), ("agent", "Shall I send the quote?")])
         self.assertEqual(self.conversation(), [("user", "yes"), ("assistant", "Shall I send the quote?")])
 
+    # --- The start of a call, as Retell's docs describe it ---
+
+    def greeting(self):
+        return "".join(e["content"] for e in self.events if e["response_id"] == 0)
+
+    async def test_the_caller_is_greeted_without_retell_asking(self):
+        await self.call(first=[{"interaction_type": "call_details", "call": {"metadata": {"customer_id": "c_real"}}}])
+        self.assertEqual(self.greeting(), server.get_greeting())
+        self.assertEqual(self.rows, [("agent", server.get_greeting())])
+        self.assertEqual(self.savers, ["c_real"])  # saved once we know who is calling
+
+    async def test_settings_are_sent_before_the_greeting(self):
+        await self.call()
+        self.assertEqual([e["response_type"] for e in self.sent[:3]], ["config", "update_agent", "response"])
+        # Reconnecting needs an answer every 2 seconds, and we can't give one while a reply is streaming
+        self.assertEqual(self.sent[0]["config"], {"call_details": True, "auto_reconnect": False})
+
+    async def test_every_reply_has_its_type(self):
+        self.script = [asks("track_shipment", {"reference": "SHP-48213"}), says("At sea.")]
+        t = [("user", "where is SHP-48213")]
+        await self.call([], t, t + [("agent", "At sea."), SILENCE], t + [("agent", "At sea."), ("user", "bye")])
+        self.assertEqual({e["response_type"] for e in self.events}, {"response"})
+
+    async def test_a_discarded_greeting_is_said_again_without_the_model(self):
+        self.assertEqual(await self.call([], []), [server.get_greeting()] * 2)
+        self.assertEqual((self.requests, len(self.rows)), ([], 1))
+
+    async def test_a_cut_off_greeting_can_be_repeated(self):
+        self.assertEqual(await self.call([("agent", "Hello, you're"), ("user", "sorry?")]), [server.get_greeting()])
+
     # --- Silence, repeats and hanging up (design 6, step 4) ---
 
     def hung_up(self):
-        return [e["response_id"] for e in self.events if e.get("end_call")]
+        return [e["response_id"] - 1 for e in self.events if e.get("end_call")]
 
     async def test_silence_checks_in_once_then_ends_the_call(self):
         t = [("agent", "Hello"), ("user", "hi"), ("agent", "How can I help?")]
@@ -332,7 +379,7 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(spoken, [CHECK_IN, GOODBYE])
         self.assertEqual(self.hung_up(), [1])
         self.assertTrue(self.events[-1]["content_complete"])
-        self.assertEqual((self.requests, self.rows), ([], []))  # no model call, nothing saved
+        self.assertEqual((self.requests, self.rows), ([], [("agent", server.get_greeting())]))  # no model, nothing else saved
         self.assertEqual(self.settings, [{"reminder_max_count": 2}])  # Retell sends only one by default
 
     async def test_a_caller_who_never_speaks(self):

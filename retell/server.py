@@ -687,9 +687,10 @@ class _VoiceReply:
         self._spoke = False
         self.text = ""  # the reply as saved to history: everything spoken except the filler
 
-    async def _send(self, text: str, complete: bool = False):
+    async def _send(self, text: str, complete: bool = False, **extra):
         await self._ws.send_str(json.dumps({
-            "response_id": self._response_id, "content": text, "content_complete": complete}))
+            "response_type": "response", "response_id": self._response_id,
+            "content": text, "content_complete": complete, **extra}))
 
     async def _on_text(self, text: str):
         if self._needs_space:
@@ -719,10 +720,7 @@ class _VoiceReply:
 
     async def finish(self, end_call: bool = False):
         """end_call: Retell hangs up once everything is spoken, or stays if the caller interrupts."""
-        if not end_call:
-            return await self._send("", complete=True)
-        await self._ws.send_str(json.dumps({"response_type": "response", "response_id": self._response_id,
-                                            "content": "", "content_complete": True, "end_call": True}))
+        await self._send("", complete=True, **({"end_call": True} if end_call else {}))
 
 
 class _FillerBackend:
@@ -844,6 +842,7 @@ async def stream_text_to_retell(ws, text: str, response_id: int):
         # Add space before word (except first word)
         chunk = word if i == 0 else " " + word
         await ws.send_str(json.dumps({
+            "response_type": "response",
             "response_id": response_id,
             "content": chunk,
             "content_complete": False
@@ -852,10 +851,24 @@ async def stream_text_to_retell(ws, text: str, response_id: int):
 
     # Send completion signal
     await ws.send_str(json.dumps({
+        "response_type": "response",
         "response_id": response_id,
         "content": "",
         "content_complete": True
     }))
+
+
+def _begin_call(customer_id: str, greeting: str) -> list:
+    """
+    Once, when we know who is calling: record the greeting, and return what was said before
+    this call (loaded first, so the greeting isn't in it).
+    """
+    earlier = get_customer_messages(customer_id)
+    logger.info(f"Loaded {len(earlier)} messages from history for {customer_id}")
+    save_message(customer_id, "agent", greeting)
+    start_conversation(customer_id, "voice")
+    track_message(customer_id, "agent", "voice")
+    return earlier
 
 
 async def llm_websocket(request: web.Request) -> web.StreamResponse:
@@ -880,17 +893,22 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
     logger.info(f"Call ID: {call_id}")
     logger.info(f"Initial customer_id from DB: {customer_id}")
 
-    # Track if we've sent initial greeting
-    greeting_sent = False
     # What was said before this call. Read once: the call itself comes from Retell's transcript,
     # because our saved replies include ones the caller never heard.
     earlier = None
-    last_reply = ""  # for "can you repeat that?"
+    greeting = get_greeting()
+    last_reply = greeting  # for "can you repeat that?"
 
     try:
+        # No auto_reconnect: Retell would drop the call after 5 seconds without a ping reply,
+        # and this loop can't send one while a reply is streaming.
+        await ws.send_str(json.dumps({
+            "response_type": "config", "config": {"call_details": True, "auto_reconnect": False}}))
         # Two reminders when the caller goes quiet: check in, then say goodbye. Retell's default is one.
         await ws.send_str(json.dumps({
             "response_type": "update_agent", "agent_config": {"reminder_max_count": 2}}))
+        # Retell doesn't ask for the greeting: the server opens the call with reply 0
+        await stream_text_to_retell(ws, greeting, 0)
         async for msg in ws:
             if msg.type == web.WSMsgType.TEXT:
                 message_text = msg.data
@@ -922,10 +940,8 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                     customer_id = call_id
                     logger.info(f"Fallback to call_id as customer_id: {customer_id}")
 
-                # Now load history with the correct customer_id
                 if earlier is None:
-                    earlier = get_customer_messages(customer_id)
-                    logger.info(f"Loaded {len(earlier)} messages from history for {customer_id}")
+                    earlier = _begin_call(customer_id, greeting)
                 continue
 
             if interaction_type == "ping_pong":
@@ -947,8 +963,8 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                     customer_id = call_id
                     logger.warning(f"customer_id not set, using call_id: {customer_id}")
 
-                if earlier is None:  # before anything from this call is saved
-                    earlier = get_customer_messages(customer_id)
+                if earlier is None:  # no call_details
+                    earlier = _begin_call(customer_id, greeting)
 
                 transcript = [{**t, "content": sanitize_message(t.get("content") or "")}
                               for t in data.get("transcript", [])]
@@ -962,38 +978,29 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                         last_user_msg = t.get("content", "")
                         break
 
-                # If no user message yet, send greeting
-                if not last_user_msg and not greeting_sent and not silent:
-                    greeting = get_greeting()
-                    logger.info(f"Streaming greeting to {customer_id}")
+                # Asked for a reply before the caller spoke. A new request discards older replies,
+                # so the first greeting may not have been heard: say it again.
+                if not last_user_msg and not silent:
                     await stream_text_to_retell(ws, greeting, response_id)
-                    save_message(customer_id, "agent", greeting)
-                    start_conversation(customer_id, "voice")
-                    track_message(customer_id, "agent", "voice")
-                    greeting_sent = True
-                    last_reply = greeting
                     continue
 
-                if last_user_msg and not silent:
+                if not silent:
                     save_message(customer_id, "user", last_user_msg)
                     track_message(customer_id, "user", "voice")
-                    greeting_sent = True  # User spoke, so greeting phase is over
 
-                # Empty when the caller said nothing new: repeating an old "yes" after a new
-                # question would look like the answer to it.
-                prompt = said if last_user_msg or silent else "greet the customer warmly"
-
-                logger.info(f"Generating response for {customer_id} ({len(prompt)} characters)")
+                logger.info(f"Generating response for {customer_id} ({len(said)} characters)")
 
                 try:
-                    search = KB_ENABLED and last_user_msg and not silent
+                    search = KB_ENABLED and not silent
                     # Never speak "[1]", even if the LLM writes it
                     out = _CitationStrippingWS(ws) if search else ws
-                    tools = _offered_tools() if last_user_msg and not silent else []
+                    tools = _offered_tools() if not silent else []
                     reply = _VoiceReply(out, response_id)
                     runner = _tool_runner(_FillerBackend(_get_tool_backend(), reply), tools,
                                           turn_id=_voice_turn_id(call_id, transcript)) if tools else None
-                    turn = await run_chat_turn(heard, prompt, ChatContext(
+                    # `said` is empty when the caller said nothing new: repeating an old "yes" after
+                    # a new question would look like the answer to it
+                    turn = await run_chat_turn(heard, said, ChatContext(
                         customer_id=customer_id, domain=DOMAIN, system_prompt=get_system_prompt(voice=True),
                         tools=tools, can_escalate=_can_escalate(tools), runner=runner,
                         complete=reply.complete,

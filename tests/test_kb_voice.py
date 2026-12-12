@@ -84,6 +84,7 @@ class GroundedVoiceTest(unittest.IsolatedAsyncioTestCase):
 
         patches = {
             "LLM_WS_SECRET": "s3cret",
+            "STREAMING_CHUNK_DELAY": 0,
             "KB_ENABLED": True,
             "_get_kb_retriever": get_retriever,
             "generate_response_streaming": fake_stream,
@@ -115,7 +116,7 @@ class GroundedVoiceTest(unittest.IsolatedAsyncioTestCase):
             await server.llm_websocket(req)
         finally:
             server.web.WebSocketResponse = orig_ws
-        events = [json.loads(s) for s in ws.sent]
+        events = [e for e in map(json.loads, ws.sent) if e.get("response_id") == 1]  # not the greeting
         spoken = "".join(e.get("content", "") for e in events)
         return spoken, events
 
