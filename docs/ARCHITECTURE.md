@@ -68,7 +68,8 @@ flowchart TB
 | `retell/graph.py` | One turn of the conversation, as a LangGraph graph ([3c](#3c-the-conversation-graph--retellgraphpy)) |
 | `retell/agent.py` | The model and tools loop, as a second graph |
 | `retell/dialogue.py`, `retell/handoff.py` | Rules that need no model: silence, repeats, goodbyes, the open question, handing over to a person |
-| `retell/llm.py` | Calls OpenAI chat completions; streaming version sends tokens straight to Retell |
+| `retell/speech.py` | On a call: collects the reply into sentences and makes them sound right ("S H P, 4 8 2 1 3"), and puts the written form back in the transcript |
+| `retell/llm.py` | Calls OpenAI chat completions; streaming version passes tokens on as they arrive |
 | `retell/db.py` | Reads/writes `player_sessions` and `call_mappings` in Supabase |
 | `retell/embeddings.py` | Intent detection: semantic (embeddings) plus keyword matching |
 | `retell/intents.py` | Posts one detected intent to its n8n webhook |
@@ -134,7 +135,8 @@ Inside the WebSocket loop:
 3. **`update_only`** (`:562`): transcript update, ignore.
 4. **`response_required`** (`:566`): the user finished speaking.
    - No user text yet → say the greeting again: a new request discards older replies, so it may not have been heard.
-   - Otherwise: save the user's words, call OpenAI **with streaming** (`:614`, `llm.py:100`). Each token is sent to Retell as it arrives, so speech can start early.
+   - Otherwise: save the user's words, call OpenAI **with streaming** (`:614`, `llm.py:100`). Each sentence is converted for speech and sent as soon as it's complete (`_SpeakingWS`). Retell waits for a full sentence anyway.
+   - What we save, and what the model sees on the next turn, is the written form: `SHP-48213`, not "S H P, 4 8 2 1 3".
    - Save the full reply, then start background intent detection (`:628`).
    - "Say that again" and "that's all, bye" are answered by code, without the model (`dialogue.py`). A goodbye sets `end_call`, and Retell hangs up once it has been spoken.
 5. **`reminder_required`**: the caller has gone quiet. The first time, ask "Are you still there?"; the second time, say goodbye and end the call. Nothing is saved.
@@ -158,8 +160,9 @@ sequenceDiagram
   R->>S: response_required {transcript, response_id}
   S->>DB: insert user words
   S->>L: system + earlier messages + Retell transcript (stream=True)
-  loop each token
-    L-->>S: token
+  loop each sentence
+    L-->>S: tokens
+    S->>S: convert for speech
     S-->>R: {response_id, content, content_complete:false}
   end
   S-->>R: {content_complete:true}

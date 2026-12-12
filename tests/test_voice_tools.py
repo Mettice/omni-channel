@@ -187,6 +187,7 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
             "interaction_type": "reminder_required" if t and t[-1] == SILENCE else "response_required",
             "response_id": i + 1, "transcript": [{"role": u[0], "content": u[1]} for u in t if u != SILENCE],
         } for i, t in enumerate(transcripts)])
+        self.ws = ws
         with mock.patch.object(server.web, "WebSocketResponse", lambda *a, **k: ws):
             await server.llm_websocket(make_mocked_request(
                 "GET", "/llm-websocket/s3cret/call1", match_info={"secret": "s3cret", "call_id": "call1"}))
@@ -254,7 +255,7 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
         t += [("agent", back), ("user", "yes")]
         [done, repeat] = await self.call(t, t)  # Retell asks twice for the same speech
         self.assertTrue(done.startswith(server.VOICE_FILLER))
-        self.assertRegex(done, r"reference is T, [0-9A-F](?:, [0-9A-F]){5}\.")  # spelled out for speech
+        self.assertRegex(done, r"reference is T, [0-9A-F](?: [0-9A-F]){5}\.")  # spelled out for speech
         self.assertIn("already", repeat)
         self.assertEqual(self.requests, [])
         self.assertEqual([c[0] for c in self.backend.calls], ["escalate_to_human"])
@@ -337,6 +338,57 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
         self.script = [says("Are you there?")]
         await self.call([("user", "yes"), ("agent", "Shall I send the quote?")])
         self.assertEqual(self.conversation(), [("user", "yes"), ("assistant", "Shall I send the quote?")])
+
+    # --- Written and spoken (design 7, step 2) ---
+
+    async def test_the_caller_hears_the_spoken_form_and_the_written_one_is_saved(self):
+        said = "The estimate for SHP-48213 is 2026-12-28. Anything else?"
+        self.script = [asks("track_shipment", {"reference": "SHP-48213"}), says(said)]
+        spoken = (await self.call([("user", "where is it")]))[0]
+        self.assertRegex(spoken, r"^One moment, let me check that\. The estimate for S H P, 4 8 2 1 3 is 28 December")
+        self.assertEqual(self.rows[-1], ("agent", said))
+
+    async def test_the_model_and_the_tools_get_the_written_form_back(self):
+        """Otherwise the model copies "S H P, 4 8 2 1 3" into the tool, which only accepts SHP-48213."""
+        self.script = [says("Is that SHP-48213? We open at 08:00."), says("Yes.")]
+        t = [("user", "where is my order")]
+        heard = (await self.call(t, t + [("agent", "Is that S H P, 4 8 2 1 3? We open at"), ("user", "yes")]))[0]
+        self.assertEqual(heard, "Is that S H P, 4 8 2 1 3? We open at 8 AM.")
+        self.assertEqual(self.conversation()[-2:], [("assistant", "Is that SHP-48213? We open at"), ("user", "yes")])
+
+    async def test_what_the_caller_says_is_never_rewritten(self):
+        self.script = [says("It is SHP-48213."), says("Yes.")]
+        t = [("user", "where is my order")]
+        await self.call(t, t + [("agent", "It is S H P, 4 8 2 1 3."), ("user", "S H P, 4 8 2 1 3 you say")])
+        self.assertEqual(self.conversation()[-1], ("user", "S H P, 4 8 2 1 3 you say"))
+
+    async def test_whole_sentences_are_sent_one_by_one(self):
+        self.script = [says("It takes 3 to 4 weeks. Shall I send a quote?")]
+        await self.call([("user", "how long")])
+        self.assertEqual([e["content"] for e in self.events if e["response_id"] == 1],
+                         ["It takes 3 to 4 weeks. ", "Shall I send a quote?", ""])
+
+    async def test_text_before_a_tool_is_not_held_until_the_tool_is_done(self):
+        sent_before_tool = []
+
+        class Watching(CountingBackend):
+            async def run(inner, *args):
+                sent_before_tool.extend(json.loads(s).get("content") for s in self.ws.sent)
+                return await super().run(*args)
+
+        self.backend = Watching()
+        for first in ("Let me look", ""):  # no full stop yet; or no words, so the filler
+            sent_before_tool.clear()
+            self.script = [asks("track_shipment", {"reference": "SHP-48213"}, first), says("It is at sea.")]
+            await self.call([("user", "where is SHP-48213")])
+            self.assertEqual(sent_before_tool[-1], first or server.VOICE_FILLER)
+
+    async def test_repeating_a_reply_spells_it_out_again(self):
+        self.script = [says("It is SHP-48213, due 2026-12-28.")]
+        t = [("user", "where is my order")]
+        spoken = await self.call(t, t + [("agent", "It is S H P, 4 8"), ("user", "can you repeat that?")])
+        self.assertTrue(spoken[0].startswith("It is S H P, 4 8 2 1 3, due 28 December"))
+        self.assertEqual(spoken[0], spoken[1])
 
     # --- Returning to an open question (design 6, step 5) ---
 

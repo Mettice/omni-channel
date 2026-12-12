@@ -8,6 +8,7 @@ Run: python -m unittest discover -s tests
 """
 import glob
 import os
+import random
 import re
 import sys
 import time
@@ -16,7 +17,7 @@ from datetime import date
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from retell.speech import spoken  # noqa: E402
+from retell.speech import MAX_WAIT, Sentences, spoken, written  # noqa: E402
 
 TODAY = date(2026, 12, 12)
 KB = os.path.join(os.path.dirname(__file__), "..", "docs", "kb", "fmcg")
@@ -115,6 +116,14 @@ class SpokenTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(spoken(text, TODAY), text)
 
+    def test_speaking_twice_changes_nothing_more(self):
+        """"Can you repeat that?" compares what was heard with what we sent, and converts both."""
+        for pairs in PAIRS.values():
+            for text, _ in pairs:
+                once = spoken(text, TODAY)
+                with self.subTest(written=text):
+                    self.assertEqual(spoken(once, TODAY), once)
+
     def test_large_number_ranges_are_not_phone_numbers(self):
         self.assertEqual(spoken("10000-20000 units", TODAY), "10000 to 20000 units")
 
@@ -135,6 +144,89 @@ class SpokenTest(unittest.TestCase):
         for text in ("1-" * 2000, "A-" * 2000, "1 " * 2000, "a." * 2000, "1," * 2000, "9" * 4000, "*" * 4000, "\n- " * 1500):
             spoken(text, TODAY)
         self.assertLess(time.perf_counter() - started, 0.5)
+
+
+REPLY = ("The current estimate for **SHP-48213** is 2026-12-28, e.g. 3–4 weeks by sea. It costs EUR 1,250.50 [1]. "
+         "We're open 08:00 to 18:00 CET.\n- Call +31 10 123 4567! Shall I send it?")
+
+
+def in_pieces(text, rng):
+    at = 0
+    while at < len(text):
+        size = rng.randint(1, 6)
+        yield text[at:at + size]
+        at += size
+
+
+class SentencesTest(unittest.TestCase):
+    def test_any_way_of_cutting_the_stream_sounds_the_same(self):
+        rng = random.Random(7)
+        whole = "".join(spoken(s, TODAY) for s in Sentences().feed(REPLY) + ["Shall I send it?"])
+        for _ in range(300):
+            sentences, said = Sentences(), []
+            for piece in in_pieces(REPLY, rng):
+                said += sentences.feed(piece)
+            said.append(sentences.flush())
+            self.assertEqual("".join(spoken(s, TODAY) for s in said), whole)
+
+    def test_a_sentence_is_given_out_as_soon_as_the_next_one_starts(self):
+        sentences = Sentences()
+        self.assertEqual(sentences.feed("It costs 1."), [])  # could become 1.5
+        self.assertEqual(sentences.feed("5 euros."), [])
+        self.assertEqual(sentences.feed(" And"), ["It costs 1.5 euros. "])
+        self.assertEqual(sentences.flush(), "And")
+        self.assertEqual(sentences.flush(), "")
+
+    def test_a_very_long_sentence_is_not_held_back(self):
+        text = "word, " * 100
+        sentences = Sentences()
+        out = [s for word in text.split(" ") for s in sentences.feed(word + " ")]
+        self.assertTrue(out)
+        self.assertLessEqual(max(map(len, out)), MAX_WAIT)
+        self.assertTrue(all(s.endswith(" ") for s in out))  # never in the middle of a word
+        self.assertEqual("".join(out) + sentences.flush(), text + " ")
+
+
+class WrittenTest(unittest.TestCase):
+    """Retell's transcript holds what was said. The model and the tools need the written form."""
+
+    def setUp(self):
+        self.changes = {}
+        self.said = spoken("SHP-48213 is due 2026-12-28, and SHP-51907 took 5 kg or 25 kg.", TODAY, self.changes)
+
+    def test_there_and_back(self):
+        self.assertNotIn("SHP-", self.said)
+        self.assertEqual(written(self.said, self.changes), "SHP-48213 is due 2026-12-28, and SHP-51907 took 5 kg or 25 kg.")
+
+    def test_every_pair_comes_back(self):
+        for kind in PAIRS.keys() - {"symbols"}:  # markdown is gone for good, and should be
+            for text, expected in PAIRS[kind]:
+                changes = {}
+                back = written(spoken(text, TODAY, changes), changes)
+                with self.subTest(written=text):
+                    self.assertEqual(spoken(back, TODAY), expected)  # says the same thing again
+
+    def test_an_interrupted_sentence_keeps_the_reference(self):
+        self.assertEqual(written("S H P, 4 8 2 1 3 is due 28", self.changes), "SHP-48213 is due 28")
+
+    def test_a_reference_cut_in_the_middle_stays_as_heard(self):
+        self.assertEqual(written("S H P, 4 8 2", self.changes), "S H P, 4 8 2")
+
+    def test_retell_may_write_it_a_little_differently(self):
+        self.assertEqual(written("s h p 4 8 2 1 3 is due 28 december.", self.changes), "SHP-48213 is due 2026-12-28.")
+
+    def test_only_whole_matches(self):
+        self.assertEqual(written("125 kilos, 1,5 kilos, 28 Decembers", self.changes), "125 kilos, 1,5 kilos, 28 Decembers")
+
+    def test_the_longest_match_wins(self):
+        """"1,250 euros" is also the start of "1,250 euros 50"."""
+        changes = {}
+        said = spoken("€1,250 or €1,250.50", TODAY, changes)
+        self.assertEqual(written(said, changes), "€1,250 or €1,250.50")
+
+    def test_nothing_to_restore(self):
+        self.assertEqual(written("Hello.", {}), "Hello.")
+        self.assertEqual(written("", self.changes), "")
 
 
 if __name__ == "__main__":

@@ -145,7 +145,8 @@ _RULES = [
     (r"(?<![\w-])(?=[A-Z-]{0,20}\d)[A-Z]{1,5}(?:-[A-Z0-9]{1,8}){1,4}(?![\w-])", _product_code),
     # + or 0 first, or 9 digits together, or three groups: "10000-20000" is a range
     (rf"{_ALONE}(?:\+|(?=0)|(?=\d{{9}})|(?=\d+[ -]\d+[ -]\d))[(]?\d(?:[ ().-]{{0,2}}\d){{7,14}}{_END}", _phone),
-    (rf"{_ALONE}{_NUMBERS}\s?(?:kg|g|ml|l|L|cm|mm|km|ft)\b"
+    # Not after "S F, ": that is the end of a product code that is already spelled out
+    (rf"(?<!\b[A-Z], ){_ALONE}{_NUMBERS}\s?(?:kg|g|ml|l|L|cm|mm|km|ft)\b"
      r"(?:\s(?:bag|pack|can|bottle|jerrycan|sachet|carton|box|tin|drum|laundry|catering)(?:s|es)?\b)?", _quantity),
     (rf"{_ALONE}{_NUMBER}\s?[–-]\s?{_NUMBER}{_END}", _range),
     (r"(?m:^[ \t]*(?:[-*•]|#{1,6})[ \t]+)|\*\*|`|(?<![\w*])\*(?=\w)|(?<=\w)\*(?![\w*])", lambda text, today: ""),
@@ -153,7 +154,68 @@ _RULES = [
 _ANY = re.compile("|".join(f"(?P<r{i}>{pattern})" for i, (pattern, _) in enumerate(_RULES)))
 
 
-def spoken(text: str, today: Optional[date] = None) -> str:
-    """`text` as a voice should say it. Needs whole sentences: half a reference means nothing."""
+def spoken(text: str, today: Optional[date] = None, changes: Optional[dict] = None) -> str:
+    """
+    `text` as a voice should say it. Needs whole sentences: half a reference means nothing.
+    What was changed is added to `changes`, for written().
+    """
     today = today or date.today()
-    return _ANY.sub(lambda m: _RULES[int(m.lastgroup[1:])][1](m.group(), today), text)
+
+    def convert(match: re.Match) -> str:
+        before = match.group()
+        after = _RULES[int(match.lastgroup[1:])][1](before, today)
+        if changes is not None and after and after != before:
+            changes[_letters(after)] = (after, before)
+        return after
+    return _ANY.sub(convert, text)
+
+
+def _letters(text: str) -> str:
+    return re.sub(r"\W", "", text).lower()
+
+
+def written(text: str, changes: dict) -> str:
+    """
+    Puts back what spoken() changed: "S H P, 4 8 2 1 3" -> "SHP-48213". The model's memory of a call
+    is Retell's transcript, so without this it would read its own speech, and pass it to the tools.
+    Commas, spaces and capitals may differ: we don't know exactly how Retell writes them down.
+    """
+    if not changes:
+        return text
+    longest_first = sorted((after for after, _ in changes.values()), key=len, reverse=True)
+    said = "|".join(r"\W*".join(re.findall(r"\w+", after)) for after in longest_first)
+    return re.sub(rf"(?<!\w)(?<!\d[.,])(?:{said})(?!\w)",
+                  lambda m: changes[_letters(m.group())][1], text, flags=re.IGNORECASE)
+
+
+# --- Streaming ---
+
+SENTENCE_END = re.compile(r"(?<=[.!?])(?<!e\.g\.)(?<!i\.e\.)\s+|\n+")
+MAX_WAIT = 300  # characters
+
+
+class Sentences:
+    """
+    Collects a streamed reply into whole sentences, because "SH" + "P-48" + "213" can't be converted
+    piece by piece. Retell waits for the first full sentence before it speaks, so this costs no time.
+    """
+
+    def __init__(self):
+        self._held = ""
+
+    def feed(self, piece: str) -> list[str]:
+        self._held += piece
+        out, start = [], 0
+        for end in SENTENCE_END.finditer(self._held):
+            out.append(self._held[start:end.end()])
+            start = end.end()
+        self._held = self._held[start:]
+        while len(self._held) > MAX_WAIT:  # don't keep the caller waiting for a full stop
+            cut = self._held.rfind(" ", 0, MAX_WAIT) + 1 or MAX_WAIT
+            out.append(self._held[:cut])
+            self._held = self._held[cut:]
+        return out
+
+    def flush(self) -> str:
+        held, self._held = self._held, ""
+        return held

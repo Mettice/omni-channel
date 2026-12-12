@@ -10,9 +10,9 @@ Phrases are English only. Messages come from handoff.voice_turns.
 import re
 
 try:
-    from .handoff import for_speech
+    from .speech import SENTENCE_END, spoken
 except ImportError:  # flat import mode (python retell/server.py)
-    from handoff import for_speech
+    from speech import SENTENCE_END, spoken
 
 CHECK_IN = "Are you still there?"
 GOODBYE = "Thanks for calling. Goodbye."
@@ -62,7 +62,8 @@ def asks_to_repeat(message: str) -> bool:
 
 
 def _letters(text: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", for_speech(text).lower())
+    """As spoken, because a reply that was cut off may be only partly back in its written form."""
+    return re.sub(r"[^a-z0-9]", "", spoken(text).lower())
 
 
 def last_heard(history: list[dict], last_reply: str) -> str:
@@ -135,7 +136,6 @@ OPEN_QUESTION_NOTE = (
     "Open question: the customer has not answered your last question yet. Answer their message first, then ask "
     "that question again once, in a few words. If their message already answers it, carry on instead.")
 
-_SENTENCE_END = re.compile(r"(?<=[.!?])(?<!e\.g\.)(?<!i\.e\.)\s+")
 _NOT_OPEN = re.compile(r"anything else|\bhelp you\b|\b(?:can|may) i help\b|connect you to a person|still there", re.IGNORECASE)
 _SIDE_QUESTION = re.compile(
     r"\W*(?:(?:and|but|ok|okay|so|sorry|wait|well|actually|first)\W+)*"
@@ -144,7 +144,7 @@ _SIDE_QUESTION = re.compile(
 
 def open_question(reply: str) -> str:
     """The last question in our reply that needs an answer, or "". Polite ones don't."""
-    questions = [s for s in _SENTENCE_END.split(reply.strip()) if s.endswith("?")]
+    questions = [s for s in SENTENCE_END.split(reply.strip()) if s.endswith("?")]
     return questions[-1] if questions and not _NOT_OPEN.search(questions[-1]) else ""
 
 

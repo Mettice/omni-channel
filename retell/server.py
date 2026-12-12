@@ -11,7 +11,7 @@ import sys
 import time
 import uuid
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from aiohttp import web
 import aiohttp
 
@@ -63,6 +63,7 @@ try:
     from .tools.backends import DemoBackend, N8nBackend
     from .tools.registry import tools_for
     from .kb.prompting import CitationStripper, cited_sources, is_dont_know, strip_citations
+    from .speech import Sentences, spoken, written
     from .kb.retriever import Retriever, build_search_query
     from .embeddings import detect_intents_hybrid
     from .analytics import (
@@ -120,6 +121,7 @@ except ImportError:
     from tools.backends import DemoBackend, N8nBackend
     from tools.registry import tools_for
     from kb.prompting import CitationStripper, cited_sources, is_dont_know, strip_citations
+    from speech import Sentences, spoken, written
     from kb.retriever import Retriever, build_search_query
     from embeddings import detect_intents_hybrid
     from analytics import (
@@ -705,22 +707,23 @@ class _VoiceReply:
         self.text += text
         await self._send(text)
 
-    async def say(self, text: str, spoken: str = ""):
-        """Our own sentence. `spoken` is said instead of `text` when they should differ; `text` is saved."""
+    async def say(self, text: str):
+        """Our own sentence."""
         self._needs_space = self._spoke
-        saved = self.text + (" " if self.text else "") + text
-        await self._on_text(spoken or text)
-        self.text = saved
+        await self._on_text(text)
 
     async def complete(self, messages, tools=None, tool_choice="auto") -> dict:
         self._needs_space = self._spoke  # separate this round's text from what was said before
-        return await stream_completion(messages, on_text=self._on_text, tools=tools, tool_choice=tool_choice)
+        msg = await stream_completion(messages, on_text=self._on_text, tools=tools, tool_choice=tool_choice)
+        await self._ws.flush()  # a tool may run now: say what we have first
+        return msg
 
     async def filler(self):
         """Called when a tool is about to run. Silence sounds like a dropped call."""
         if not self._spoke:
             self._spoke = True
             await self._send(VOICE_FILLER)
+            await self._ws.flush()
 
     async def finish(self, end_call: bool = False):
         """end_call: Retell hangs up once everything is spoken, or stays if the caller interrupts."""
@@ -781,25 +784,35 @@ async def _retrieve_passages(message: str, history: list) -> list:
         return []
 
 
-class _CitationStrippingWS:
-    """Wraps the Retell socket so streamed [n] citations are removed before Retell speaks them."""
+class _SpeakingWS:
+    """
+    Wraps the Retell socket for one reply: turns the stream into whole sentences that sound right.
+    Never says "[1]", even if the model writes it. `changes` remembers what was converted.
+    """
 
-    def __init__(self, ws):
-        self._ws = ws
-        self._stripper = CitationStripper()
+    def __init__(self, ws, changes: dict):
+        self._ws, self._changes = ws, changes
+        self._stripper, self._sentences = CitationStripper(), Sentences()
+        self._event = {}
 
     async def send_str(self, data: str):
         event = json.loads(data)
-        if "content" not in event:
+        if event["content_complete"]:
+            await self.flush()
             return await self._ws.send_str(data)
-        if event.get("content_complete"):
-            tail = self._stripper.flush()
-            if tail:
-                await self._ws.send_str(json.dumps({**event, "content": tail, "content_complete": False}))
-            return await self._ws.send_str(data)
-        text = self._stripper.feed(event["content"])
-        if text:
-            await self._ws.send_str(json.dumps({**event, "content": text}))
+        self._event = event
+        for sentence in self._sentences.feed(self._stripper.feed(event["content"])):
+            await self._say(sentence)
+
+    async def flush(self):
+        """Say what is still held back."""
+        for sentence in self._sentences.feed(self._stripper.flush()):
+            await self._say(sentence)
+        await self._say(self._sentences.flush())
+
+    async def _say(self, text: str):
+        if text.strip():
+            await self._ws.send_str(json.dumps({**self._event, "content": spoken(text, changes=self._changes)}))
 
 
 async def _warm_up_kb(app):
@@ -887,6 +900,7 @@ class _Call:
     # because our saved replies include ones the caller never heard.
     earlier: list | None = None
     greeted: bool = False
+    spoken: dict = field(default_factory=dict)  # what was converted for speech, to put it back
     ws: web.WebSocketResponse | None = None  # the newest connection
     expiry: asyncio.TimerHandle | None = None
 
@@ -1022,6 +1036,9 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
 
                 transcript = [{**t, "content": sanitize_message(t.get("content") or "")}
                               for t in data.get("transcript", [])]
+                for t in transcript:
+                    if t.get("role") != "user":  # the model must see SHP-48213, not "S H P, 4 8 2 1 3"
+                        t["content"] = written(t["content"], call.spoken)
                 heard, said = voice_turns(transcript)
                 request_start = time.time()
 
@@ -1046,8 +1063,7 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
 
                 try:
                     search = KB_ENABLED and not silent
-                    # Never speak "[1]", even if the LLM writes it
-                    out = _CitationStrippingWS(ws) if search else ws
+                    out = _SpeakingWS(ws, call.spoken)
                     tools = _offered_tools() if not silent else []
                     reply = _VoiceReply(out, response_id)
                     turn_id = _voice_turn_id(call_id, transcript)
@@ -1069,7 +1085,7 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                         continue  # not part of the conversation: nothing to save
                     response = turn["response"]
                     if search:
-                        response = strip_citations(response)  # save what was actually spoken
+                        response = strip_citations(response)
                     call.last_reply = response
 
                     # Calculate response time

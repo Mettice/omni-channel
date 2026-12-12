@@ -101,6 +101,10 @@ class RepeatTest(unittest.TestCase):
         text = "Your reference is T-3F9A21."
         self.assertEqual(last_heard(turns("hi", "Your reference is T, 3, F, 9,"), text), text)
 
+    def test_a_reply_cut_off_inside_a_date_still_matches(self):
+        text = "It arrives on 2026-12-28, in Lagos."
+        self.assertEqual(last_heard(turns("hi", "It arrives on 28 Dec"), text), text)
+
     def test_a_newer_reply_the_caller_never_heard_is_not_used(self):
         self.assertEqual(last_heard(turns("hi", FACT), "Something else entirely."), FACT)
 

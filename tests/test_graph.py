@@ -41,9 +41,9 @@ class FakeVoice:
         await self.say(self.answer)
         return {"role": "assistant", "content": self.answer}
 
-    async def say(self, text, spoken=""):
+    async def say(self, text):
         self.text = f"{self.text} {text}".strip()
-        self.spoken.append(spoken or text)
+        self.spoken.append(text)
 
 
 class GraphTest(unittest.IsolatedAsyncioTestCase):
@@ -178,8 +178,7 @@ class VoiceGraphTest(GraphTest):
         t += [{"role": "user", "content": "699 123 456"}, {"role": "assistant", "content": back}]
         runner = ActionRunner(DemoBackend(), MemoryActionStore(), TOOLS, turn_id="t1")
         _, state, [done] = await self.call("yes", t, runner=runner)
-        self.assertRegex(done, r"T(, [0-9A-F]){6}")                 # spelled out when spoken
-        self.assertRegex(state["response"], r"T-[0-9A-F]{6}")       # saved the normal way
+        self.assertRegex(done, r"T-[0-9A-F]{6}")  # the server spells it out
         self.assertEqual(state["tools_used"], [{"name": "escalate_to_human", "ok": True}])
 
     async def test_second_miss_is_added_because_the_first_part_was_already_spoken(self):

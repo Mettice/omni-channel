@@ -40,7 +40,7 @@ try:
         last_heard, only_says_here, open_question, wants_to_end, was_heard)
     from .handoff import (
         ASK_REPLY, SECOND_MISS_REPLY, VOICE_ASK_REPLY, VOICE_SECOND_MISS, Handoff, after_reply,
-        before_reply, before_voice_reply, for_speech, open_ticket, read_back)
+        before_reply, before_voice_reply, open_ticket, read_back)
     from .kb.prompting import build_kb_instructions
 except ImportError:  # flat import mode (python retell/server.py)
     from agent import run_turn
@@ -49,7 +49,7 @@ except ImportError:  # flat import mode (python retell/server.py)
         last_heard, only_says_here, open_question, wants_to_end, was_heard)
     from handoff import (
         ASK_REPLY, SECOND_MISS_REPLY, VOICE_ASK_REPLY, VOICE_SECOND_MISS, Handoff, after_reply,
-        before_reply, before_voice_reply, for_speech, open_ticket, read_back)
+        before_reply, before_voice_reply, open_ticket, read_back)
     from kb.prompting import build_kb_instructions
 
 
@@ -147,23 +147,23 @@ async def _goodbye(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
 
 async def _repeat(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
     text = last_heard(state["history"], state.get("last_reply", ""))
-    await runtime.context.voice.say(text, spoken=for_speech(text))
+    await runtime.context.voice.say(text)
     return {"response": text, "tools_used": []}
 
 
 async def _handoff(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
     ctx, handoff = runtime.context, state["handoff"]
-    tools_used, spoken = [], ""
+    tools_used = []
     if handoff.action == "open_ticket":
         words = _customer_words(state["history"]) + [state["message"]] if ctx.voice else None
         response, ok = await open_ticket(ctx.runner, ctx.customer_id, handoff, words=words)
-        tools_used, spoken = [{"name": "escalate_to_human", "ok": ok}], for_speech(response)
+        tools_used = [{"name": "escalate_to_human", "ok": ok}]
     elif handoff.action == "read_back":
         response = read_back(handoff.contact)
     else:
         response = VOICE_ASK_REPLY if ctx.voice else ASK_REPLY
     if ctx.voice:
-        await ctx.voice.say(response, spoken=spoken)
+        await ctx.voice.say(response)
     return {"response": response, "tools_used": tools_used, "stage": "handoff", "open": None}
 
 

@@ -216,11 +216,6 @@ def before_voice_reply(history: list[dict], message: str, known_words: list[str]
     return Handoff("ask_contact", "customer_request")
 
 
-def for_speech(text: str) -> str:
-    """Spell out ticket references: "T-3F9A21" -> "T, 3, F, 9, A, 2, 1"."""
-    return re.sub(r"\bT-([0-9A-F]{6})\b", lambda m: "T, " + ", ".join(m[1]), text)
-
-
 def _only_contact_talk(text: str) -> bool:
     """True for "it's 699 123 456", "yes please", "no, that's wrong": no use in a ticket summary."""
     rest = _EMAIL.sub(" ", _spoken_digits(text))
