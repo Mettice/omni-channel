@@ -84,7 +84,7 @@ flowchart TB
 2. **Identify the customer** from the signed session token (`Authorization: Bearer …`), never from the body: a missing or bad token gets a 401. Then parse the JSON; message max 2,000 characters.
 3. **Sanitize**: strip control characters (`:137`, `:424`).
 4. **Start metrics** for this customer (`start_conversation`, `:428`).
-5. **Load history**: last 10 messages for this customer from Supabase (`:432`, `db.py:44`).
+5. **Load history**: last 20 messages for this customer from Supabase (`:432`, `db.py:44`).
 6. **Save the user message** (`:434`). Done *after* loading, so it isn't sent twice (fixed in `225ea94`).
 7. **Call the LLM** with `system prompt + history + user message` (`:438`, `llm.py:43`). gpt-4o, max 150 tokens.
 8. **Save the reply** and record response time (`:450-451`).
@@ -103,7 +103,7 @@ sequenceDiagram
 
   B->>S: POST /chat {message} + Bearer session token
   S->>S: rate limit, verify token → customer_id, validate, sanitize
-  S->>DB: get last 10 messages (player_sessions)
+  S->>DB: get last 20 messages (player_sessions)
   S->>DB: insert user message
   S->>L: system + history + message
   L-->>S: reply (≤150 tokens)
@@ -144,7 +144,7 @@ sequenceDiagram
   R->>S: call_details {metadata.customer_id}
   S->>DB: load history
   R->>S: response_required {transcript, response_id}
-  S->>DB: load last 10 messages, insert user words
+  S->>DB: load last 20 messages, insert user words
   S->>L: system + history + words (stream=True)
   loop each token
     L-->>S: token
@@ -166,7 +166,7 @@ There is no row-level security (RLS), no foreign keys and no retention policy in
 
 | Table | Purpose | Key columns | Notes |
 |---|---|---|---|
-| `player_sessions` | Every chat/voice message | `player_id`, `channel` (`web`/`voice`), `role` (`user`/`agent`), `message`, `created_at` | The name comes from the first (iGaming) version; it holds all customers. Indexed on `player_id` and `created_at DESC` so "last 10 for this customer" is fast. |
+| `player_sessions` | Every chat/voice message | `player_id`, `channel` (`web`/`voice`), `role` (`user`/`agent`), `message`, `created_at` | The name comes from the first (iGaming) version; it holds all customers. Indexed on `player_id` and `created_at DESC` so "last 20 for this customer" is fast. |
 | `call_mappings` | Links a Retell `call_id` to a `customer_id` | `call_id` (primary key), `customer_id`, `created_at` | Replaces an old in-memory dict so any server instance can look it up. Deleted when the call ends. Cleanup of stale rows is commented out. |
 
 ### `migrations/002_analytics_tables.sql`
@@ -236,8 +236,8 @@ The semantic baseline is not measured yet (the OpenAI account has no credit).
 
 ## 6. Context management
 
-**Today: a sliding window.** `get_customer_messages` returns the last `HISTORY_LIMIT = 10` messages (`config.py:16`, `db.py:44`). Older messages stay in Supabase but are never sent to the model. Worst case, 10 messages is about 3,250 estimated tokens, well within gpt-4o's context.
+**Today: a sliding window.** `get_customer_messages` returns the last `HISTORY_LIMIT = 20` messages (`config.py:16`, `db.py:44`). Older messages stay in Supabase but are never sent to the model. Worst case, 20 messages is about 6,500 estimated tokens, well within gpt-4o's context.
 
-**What `smart_context_management` was, and why it's gone.** `summarization.py` tried to summarize older history with gpt-4o-mini when the history passed 4,000 estimated tokens and 20 messages. With a 10-message window, neither condition could ever be met, so it never ran. If it had run, it would have made an extra LLM call on every turn, because the summary was never stored. Its fallback also kept a raw message as if it were a summary. It was removed in `c64176b`.
+**What `smart_context_management` was, and why it's gone.** `summarization.py` tried to summarize older history with gpt-4o-mini when the history passed 4,000 estimated tokens and 20 messages. With the 10-message window of that time, neither condition could ever be met, so it never ran. If it had run, it would have made an extra LLM call on every turn, because the summary was never stored. Its fallback also kept a raw message as if it were a summary. It was removed in `c64176b`.
 
 **If long memory is needed later:** store a rolling summary per customer in the database, and update it in the background after each reply. Then the prompt is `system + stored summary + last N messages`, with no extra latency.

@@ -18,7 +18,7 @@ logging.basicConfig(
 logger = logging.getLogger('omni')
 
 # === Constants ===
-HISTORY_LIMIT = 10
+HISTORY_LIMIT = 20  # messages, so about 10 turns
 OPENAI_TIMEOUT = 30
 WEBHOOK_TIMEOUT = 5
 MAX_TOKENS = 150

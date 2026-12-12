@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -21,7 +22,7 @@ for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "
 from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import make_mocked_request  # noqa: E402
 
-from retell import server, sessions  # noqa: E402
+from retell import db, server, sessions  # noqa: E402
 
 TEST_SECRET = "test-session-secret"
 TOKEN = sessions.sign_token("c_" + "U" * 22, TEST_SECRET, ttl=3600)[0]
@@ -175,6 +176,15 @@ class HistoryDedupTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(user_contents(self.captured["messages"]), ["where is my order"])
         self.assertIn({"role": "user", "content": "where is my order"}, self.db.rows)
+
+    def test_memory_covers_ten_turns(self):
+        """A detour in the middle of a quote must not push out the quantity."""
+        client = mock.MagicMock()
+        query = client.table.return_value.select.return_value.eq.return_value.order.return_value
+        query.limit.return_value.execute.return_value.data = []
+        with mock.patch.object(db, "get_supabase", lambda: client):
+            db.get_customer_messages("c1")
+        query.limit.assert_called_once_with(20)
 
 
 if __name__ == "__main__":

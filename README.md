@@ -8,7 +8,7 @@ An AI customer-support agent that answers by **web chat** and **voice calls**, s
 
 - **Chat:** `demo.html` (full page) or `widget.js` (a chat bubble you can embed on any site).
 - **Voice:** browser calls through [Retell AI](https://www.retellai.com/). Replies stream token by token from GPT-4o, so speech starts early.
-- **Shared memory:** the last 10 messages per customer, stored in Supabase, used by both channels.
+- **Shared memory:** the last 20 messages per customer, stored in Supabase, used by both channels.
 - **Tools** (opt-in, `fmcg`): the model can track a shipment, request a quote and escalate to a person, in chat and in calls. The server makes sure a quote is confirmed in a later message and runs once.
 - **Intent → action:** without write tools, hybrid intent detection (keywords plus embeddings) posts one webhook per detected intent to n8n. With them, intents are only recorded.
 - **Domains:** one industry per deployment, set with `DOMAIN`: `fmcg` (default), `ecommerce`, `igaming`, `healthcare`, `fintech`, `realestate`, `generic`.
