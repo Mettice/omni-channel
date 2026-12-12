@@ -121,6 +121,7 @@ def says(text):
 class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.rows, self.requests, self.script = [], [], []
+        self.saved, self.loads = [], []  # messages from before the call; whose were loaded
         self.store, self.backend = MemoryActionStore(), CountingBackend()
 
         async def stream_completion(messages, on_text, tools=None, tool_choice="auto"):
@@ -139,7 +140,7 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
             "stream_completion": stream_completion,
             "_get_tool_backend": lambda: self.backend, "_get_action_store": lambda: self.store,
             "save_message": lambda cid, role, msg, channel="voice": self.rows.append((role, msg)),
-            "get_customer_messages": lambda cid: [], "get_call_mapping": lambda c: "c_" + "V" * 22,
+            "get_customer_messages": self.load, "get_call_mapping": lambda c: "c_" + "V" * 22,
             "delete_call_mapping": lambda c: True, "start_conversation": lambda *a, **k: None,
             "track_message": lambda *a, **k: None, "_process_intents": noop,
         }.items():
@@ -147,9 +148,18 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    async def call(self, *transcripts):
+    def load(self, customer_id):
+        """Like the database: it also returns what this call has saved so far."""
+        self.loads.append(customer_id)
+        return self.saved + [{"role": "assistant" if r == "agent" else "user", "content": m} for r, m in self.rows]
+
+    def conversation(self):
+        """What the model was last sent, without the system prompt."""
+        return [(m["role"], m["content"]) for m in self.requests[-1]["messages"][1:]]
+
+    async def call(self, *transcripts, first=()):
         """One response_required per transcript. Returns the spoken text of each reply."""
-        ws = FakeWS([{"interaction_type": "response_required", "response_id": i, "transcript": [
+        ws = FakeWS([*first] + [{"interaction_type": "response_required", "response_id": i, "transcript": [
             {"role": r, "content": c} for r, c in t]} for i, t in enumerate(transcripts)])
         with mock.patch.object(server.web, "WebSocketResponse", lambda *a, **k: ws):
             await server.llm_websocket(make_mocked_request(
@@ -252,6 +262,58 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(spoken, [f"{server.VOICE_FILLER} It is at sea."])
         self.assertEqual(self.rows[-1], ("agent", "It is at sea."))
         self.assertIn("tools for live data", self.requests[0]["messages"][0]["content"])
+
+    # --- What the model is told was said (design 6, step 3) ---
+
+    async def test_a_reply_the_caller_never_heard_is_not_in_the_conversation(self):
+        self.script = [says("Which product?"), says("To which country?")]
+        await self.call([("user", "I want 200 cartons")],
+                        [("user", "I want 200 cartons"), ("user", "of sunflower oil")])
+        self.assertEqual(self.conversation(), [("user", "I want 200 cartons of sunflower oil")])
+
+    async def test_an_interrupted_reply_is_cut_where_the_caller_stopped_it(self):
+        self.script = [says("We ship by sea, by air and by road.")] * 2
+        t = [("user", "how do you ship")]
+        await self.call(t, t + [("agent", "We ship by sea,"), ("user", "how long by sea")])
+        self.assertEqual(self.conversation()[1], ("assistant", "We ship by sea,"))
+
+    async def test_a_long_detour_keeps_the_quantity(self):
+        self.script = [says("CIF it is.")]
+        t = [("user", "200 cartons of OIL-SF-5L to Nigeria"), ("agent", "Which delivery terms?")]
+        for i in range(12):
+            t += [("user", f"side question {i}"), ("agent", f"side answer {i}")]
+        await self.call(t + [("user", "CIF please")])
+        self.assertEqual(self.conversation()[0], ("user", "200 cartons of OIL-SF-5L to Nigeria"))
+        self.assertEqual(len(self.conversation()), 27)
+
+    async def test_an_earlier_chat_is_remembered_and_nothing_appears_twice(self):
+        self.saved = [{"role": "user", "content": "I'm Ana"}, {"role": "assistant", "content": "Hi Ana."}]
+        self.script = [says("Hello Ana."), says("Yes, we do.")]
+        hello = server.get_greeting()
+        t = [("agent", hello), ("user", "it's me again")]
+        await self.call([], t, t + [("agent", "Hello Ana."), ("user", "do you sell oil")])
+        self.assertEqual(self.conversation(), [
+            ("user", "I'm Ana"), ("assistant", "Hi Ana."), ("assistant", hello), ("user", "it's me again"),
+            ("assistant", "Hello Ana."), ("user", "do you sell oil")])
+        self.assertEqual(len(self.loads), 1)  # one database read per call, not one per turn
+
+    async def test_call_details_decide_whose_history_is_loaded(self):
+        self.script = [says("Hi.")]
+        await self.call([("user", "hello")], first=[
+            {"interaction_type": "call_details", "call": {"metadata": {"customer_id": "c_real"}}}])
+        self.assertEqual(self.loads, ["c_real"])
+
+    async def test_old_words_are_not_repeated_when_the_caller_said_nothing_new(self):
+        """An old "yes" put after a new question would look like the answer to it."""
+        self.script = [says("Are you there?")]
+        await self.call([("user", "yes"), ("agent", "Shall I send the quote?")])
+        self.assertEqual(self.conversation(), [("user", "yes"), ("assistant", "Shall I send the quote?")])
+
+    async def test_an_email_typed_in_the_chat_before_the_call_is_still_used(self):
+        self.saved = [{"role": "user", "content": "my email is ana@example.com"}]
+        [done] = await self.call([("user", "I want a manager")])
+        self.assertIn("passed this to our team", done)
+        self.assertEqual(next(iter(self.store.rows.values()))["args"]["contact"], "ana@example.com")
 
 
 if __name__ == "__main__":

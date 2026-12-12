@@ -895,7 +895,9 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
 
     # Track if we've sent initial greeting
     greeting_sent = False
-    history = []
+    # What was said before this call. Read once: the call itself comes from Retell's transcript,
+    # because our saved replies include ones the caller never heard.
+    earlier = None
 
     try:
         async for msg in ws:
@@ -920,6 +922,8 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                 metadata_customer_id = metadata.get("customer_id")
 
                 if metadata_customer_id:
+                    if metadata_customer_id != customer_id:
+                        earlier = None  # never keep another customer's messages
                     customer_id = metadata_customer_id
                     logger.info(f"Got customer_id from metadata: {customer_id}")
                 elif not customer_id:
@@ -928,8 +932,9 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                     logger.info(f"Fallback to call_id as customer_id: {customer_id}")
 
                 # Now load history with the correct customer_id
-                history = get_customer_messages(customer_id)
-                logger.info(f"Loaded {len(history)} messages from history for {customer_id}")
+                if earlier is None:
+                    earlier = get_customer_messages(customer_id)
+                    logger.info(f"Loaded {len(earlier)} messages from history for {customer_id}")
                 continue
 
             if interaction_type == "ping_pong":
@@ -950,7 +955,12 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                     customer_id = call_id
                     logger.warning(f"customer_id not set, using call_id: {customer_id}")
 
-                transcript = data.get("transcript", [])
+                if earlier is None:  # before anything from this call is saved
+                    earlier = get_customer_messages(customer_id)
+
+                transcript = [{**t, "content": sanitize_message(t.get("content") or "")}
+                              for t in data.get("transcript", [])]
+                heard, said = voice_turns(transcript)
                 request_start = time.time()
 
                 # Find the last user message
@@ -971,47 +981,42 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                     greeting_sent = True
                     continue
 
-                # Load prior history BEFORE saving, so the current message isn't in it twice
-                history = get_customer_messages(customer_id)
-                logger.debug(f"History loaded for {customer_id}: {len(history)} messages")
-
                 if last_user_msg:
-                    # Sanitize and save user message
-                    last_user_msg = sanitize_message(last_user_msg)
                     save_message(customer_id, "user", last_user_msg)
                     track_message(customer_id, "user", "voice")
                     greeting_sent = True  # User spoke, so greeting phase is over
 
-                prompt = last_user_msg if last_user_msg else "greet the customer warmly"
+                # Empty when the caller said nothing new: repeating an old "yes" after a new
+                # question would look like the answer to it.
+                prompt = said if last_user_msg else "greet the customer warmly"
 
                 logger.info(f"Generating response for {customer_id} ({len(prompt)} characters)")
 
                 try:
-                    # Build messages: system + history + current user message
+                    # Build messages: system + before the call + this call + what was just said
                     system_prompt = get_system_prompt(voice=True)
                     out = ws
                     tools = _offered_tools() if last_user_msg else []
                     can_escalate = _can_escalate(tools)
-                    # Design 5: what the caller really heard and said, from the transcript
-                    heard, said = voice_turns(transcript) if can_escalate else ([], "")
-                    said = sanitize_message(said)
+                    history = earlier + heard
                     customer_saved = [m["content"] for m in history if m["role"] == "user"]
-                    handoff = before_voice_reply(heard, said, customer_saved)
+                    handoff = before_voice_reply(heard, said, customer_saved) if can_escalate else None
                     if KB_ENABLED and last_user_msg and not handoff:
-                        passages = await _retrieve_passages(last_user_msg, history)
+                        passages = await _retrieve_passages(said, history)
                         system_prompt += "\n\n" + build_kb_instructions(
                             passages, voice=True, tools_available=bool(tools), can_escalate=can_escalate)
                         out = _CitationStrippingWS(ws)  # never speak "[1]", even if the LLM writes it
                     messages = [{"role": "system", "content": system_prompt}]
                     messages.extend(history)
-                    messages.append({"role": "user", "content": prompt})
+                    if prompt:
+                        messages.append({"role": "user", "content": prompt})
 
                     if tools:
                         reply = _VoiceReply(out, response_id)
                         runner = _tool_runner(_FillerBackend(_get_tool_backend(), reply), tools,
                                               turn_id=_voice_turn_id(call_id, transcript))
                         if handoff:
-                            caller_words = [sanitize_message(m["content"]) for m in heard if m["role"] == "user"]
+                            caller_words = [m["content"] for m in heard if m["role"] == "user"]
                             await _speak_handoff(reply, runner, customer_id, handoff, caller_words + [said])
                         else:
                             await run_turn(messages, tools, reply.complete, runner,

@@ -121,12 +121,12 @@ Before the call: the browser calls `POST /create-call` with its session token; t
 
 Inside the WebSocket loop:
 
-1. **`call_details`** (`:535`): read `customer_id` from the call metadata; load history.
+1. **`call_details`** (`:535`): read `customer_id` from the call metadata; load what was said before this call, once.
 2. **`ping_pong`** (`:554`): reply to keep-alive.
 3. **`update_only`** (`:562`): transcript update, ignore.
 4. **`response_required`** (`:566`): the user finished speaking.
    - No user text yet → stream the greeting word by word (`:586`, `stream_text_to_retell` at `:478`).
-   - Otherwise: load history, save the user's words, call OpenAI **with streaming** (`:614`, `llm.py:100`). Each token is sent to Retell as it arrives, so speech can start early.
+   - Otherwise: save the user's words, call OpenAI **with streaming** (`:614`, `llm.py:100`). Each token is sent to Retell as it arrives, so speech can start early.
    - Save the full reply, then start background intent detection (`:628`).
 5. **Call ends**: delete the call mapping (`:641`).
 
@@ -142,10 +142,10 @@ sequenceDiagram
 
   U->>R: speaks
   R->>S: call_details {metadata.customer_id}
-  S->>DB: load history
+  S->>DB: load last 20 messages from before the call
   R->>S: response_required {transcript, response_id}
-  S->>DB: load last 20 messages, insert user words
-  S->>L: system + history + words (stream=True)
+  S->>DB: insert user words
+  S->>L: system + earlier messages + Retell transcript (stream=True)
   loop each token
     L-->>S: token
     S-->>R: {response_id, content, content_complete:false}
@@ -237,6 +237,8 @@ The semantic baseline is not measured yet (the OpenAI account has no credit).
 ## 6. Context management
 
 **Today: a sliding window.** `get_customer_messages` returns the last `HISTORY_LIMIT = 20` messages (`config.py:16`, `db.py:44`). Older messages stay in Supabase but are never sent to the model. Worst case, 20 messages is about 6,500 estimated tokens, well within gpt-4o's context.
+
+**On a call**, those messages are loaded once, at the start. The call itself comes from Retell's transcript, not from our saved replies: a saved reply may be one the caller talked over and never heard. The transcript isn't cut, so a detour can't push out a quantity.
 
 **What `smart_context_management` was, and why it's gone.** `summarization.py` tried to summarize older history with gpt-4o-mini when the history passed 4,000 estimated tokens and 20 messages. With the 10-message window of that time, neither condition could ever be met, so it never ran. If it had run, it would have made an extra LLM call on every turn, because the summary was never stored. Its fallback also kept a raw message as if it were a summary. It was removed in `c64176b`.
 
