@@ -56,9 +56,10 @@ try:
     )
     from .intents import trigger_intent_webhook
     from .agent import run_turn
+    from .graph import ChatContext, run_chat_turn
     from .handoff import (
-        ASK_REPLY, SECOND_MISS_REPLY, VOICE_ASK_REPLY, VOICE_SECOND_MISS, after_reply, before_reply,
-        before_voice_reply, for_speech, open_ticket, read_back, voice_turns)
+        VOICE_ASK_REPLY, VOICE_SECOND_MISS, after_reply, before_voice_reply, for_speech, open_ticket,
+        read_back, voice_turns)
     from .tools.actions import ActionRunner, action_store_from_env
     from .tools.backends import DemoBackend, N8nBackend
     from .tools.registry import tools_for
@@ -114,9 +115,10 @@ except ImportError:
     )
     from intents import trigger_intent_webhook
     from agent import run_turn
+    from graph import ChatContext, run_chat_turn
     from handoff import (
-        ASK_REPLY, SECOND_MISS_REPLY, VOICE_ASK_REPLY, VOICE_SECOND_MISS, after_reply, before_reply,
-        before_voice_reply, for_speech, open_ticket, read_back, voice_turns)
+        VOICE_ASK_REPLY, VOICE_SECOND_MISS, after_reply, before_voice_reply, for_speech, open_ticket,
+        read_back, voice_turns)
     from tools.actions import ActionRunner, action_store_from_env
     from tools.backends import DemoBackend, N8nBackend
     from tools.registry import tools_for
@@ -570,41 +572,19 @@ async def chat(request: web.Request) -> web.StreamResponse:
     track_message(customer_id, "user", "chat")
 
     tools = _offered_tools()
-    can_escalate = _can_escalate(tools)
-    # Design 5: asking for a person, or giving the contact we asked for, doesn't need the LLM
-    handoff = before_reply(history, message) if can_escalate else None
-    system_prompt = get_system_prompt()
-    passages = None  # None = knowledge base off: old behaviour, no sources in the reply
-    if KB_ENABLED and handoff:
-        passages = []
-    elif KB_ENABLED:
-        passages = await _retrieve_passages(message, history)
-        system_prompt += "\n\n" + build_kb_instructions(
-            passages, tools_available=bool(tools), can_escalate=can_escalate)
-
-    messages = [{"role": "system", "content": system_prompt}] + history + [{"role": "user", "content": message}]
-    tools_used = None  # None = tools off: old behaviour
+    # One turn = this chat message: a proposal can only be confirmed by a later one
+    customer_words = [m["content"] for m in history if m["role"] == "user"] + [message]
+    runner = _tool_runner(_get_tool_backend(), tools, turn_id=uuid.uuid4().hex,
+                          customer_words=customer_words) if tools else None
     try:
-        if tools:
-            # One turn = this chat message: a proposal can only be confirmed by a later one
-            customer_words = [m["content"] for m in history if m["role"] == "user"] + [message]
-            runner = _tool_runner(_get_tool_backend(), tools, turn_id=uuid.uuid4().hex,
-                                  customer_words=customer_words)
-            if handoff and handoff.action == "open_ticket":
-                response, ok = await open_ticket(runner, customer_id, handoff)
-                tools_used = [{"name": "escalate_to_human", "ok": ok}]
-            elif handoff:
-                response, tools_used = ASK_REPLY, []
-            else:
-                reply = await run_turn(messages, tools, chat_completion, runner,
-                                       customer_id=customer_id, domain=DOMAIN)
-                response, tools_used = reply.text, reply.tools_used
-                if can_escalate and after_reply(history, response):
-                    response = SECOND_MISS_REPLY
-        else:
-            response = await generate_response(messages)
+        turn = await run_chat_turn(history, message, ChatContext(
+            customer_id=customer_id, domain=DOMAIN, system_prompt=get_system_prompt(),
+            tools=tools, can_escalate=_can_escalate(tools), runner=runner,
+            complete=chat_completion, plain=generate_response,
+            retrieve=_retrieve_passages if KB_ENABLED else None))
     except Exception as e:
         return _server_error("Sorry, I couldn't answer just now. Please try again.", detail=str(e))
+    response, tools_used = turn["response"], turn["tools_used"]
 
     # Calculate response time
     response_time_ms = (time.time() - request_start) * 1000
@@ -618,7 +598,8 @@ async def chat(request: web.Request) -> web.StreamResponse:
     body = {"response": response}
     if tools_used is not None:
         body["tools_used"] = tools_used
-    if passages is not None:
+    if KB_ENABLED:
+        passages = turn.get("passages") or []
         sources = cited_sources(response, passages)
         body["sources"] = sources
         # Grounded = based on a cited source or a successful tool result, and didn't give up.
