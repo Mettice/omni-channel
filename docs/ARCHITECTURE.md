@@ -125,6 +125,8 @@ Before the call: the browser calls `POST /create-call` with its session token; t
 
 When the socket opens, the server asks for the call details, sets two silence reminders, and sends the greeting as reply 0. Retell doesn't ask for the greeting.
 
+If the connection drops in the middle of a call, Retell opens a new one. The server keeps what it knows about the call for 3 minutes (`CALLS`), so it carries on: no second greeting, and nothing is loaded twice. This is in memory, so it doesn't survive a server restart.
+
 Inside the WebSocket loop:
 
 1. **`call_details`** (`:535`): read `customer_id` from the call metadata; load what was said before this call, once, and save the greeting.
@@ -136,7 +138,7 @@ Inside the WebSocket loop:
    - Save the full reply, then start background intent detection (`:628`).
    - "Say that again" and "that's all, bye" are answered by code, without the model (`dialogue.py`). A goodbye sets `end_call`, and Retell hangs up once it has been spoken.
 5. **`reminder_required`**: the caller has gone quiet. The first time, ask "Are you still there?"; the second time, say goodbye and end the call. Nothing is saved.
-6. **Call ends**: delete the call mapping (`:641`).
+6. **Call ends**: forget the call and delete its mapping (`_forget_call`).
 
 ```mermaid
 sequenceDiagram

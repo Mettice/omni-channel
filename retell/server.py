@@ -11,6 +11,7 @@ import sys
 import time
 import uuid
 from collections import defaultdict
+from dataclasses import dataclass
 from aiohttp import web
 import aiohttp
 
@@ -874,6 +875,63 @@ def _begin_call(customer_id: str, greeting: str) -> list:
     return earlier
 
 
+RECONNECT_WINDOW = 180  # seconds to keep a call whose connection dropped
+
+
+@dataclass
+class _Call:
+    """What we know about a call in progress. It outlives a dropped connection."""
+    customer_id: str | None
+    last_reply: str  # for "can you repeat that?"
+    # What was said before this call. Read once: the call itself comes from Retell's transcript,
+    # because our saved replies include ones the caller never heard.
+    earlier: list | None = None
+    greeted: bool = False
+    ws: web.WebSocketResponse | None = None  # the newest connection
+    expiry: asyncio.TimerHandle | None = None
+
+
+CALLS: dict[str, _Call] = {}
+
+
+def _join_call(call_id: str, ws: web.WebSocketResponse, greeting: str) -> _Call:
+    """The call this connection belongs to: a new one, or one Retell has reconnected."""
+    call = CALLS.get(call_id)
+    if call is None:
+        call = CALLS[call_id] = _Call(get_call_mapping(call_id), greeting)
+        logger.info(f"=== NEW CALL === {call_id}, customer_id from DB: {call.customer_id}")
+    else:
+        logger.info(f"=== RECONNECTED === {call_id}, customer_id: {call.customer_id}")
+    if call.expiry:
+        call.expiry.cancel()
+        call.expiry = None
+    call.ws = ws
+    return call
+
+
+async def _leave_call(call_id: str, call: _Call, ws: web.WebSocketResponse) -> None:
+    """
+    Forget the call, unless its connection only dropped. Retell reconnects after an abnormal
+    close (1006). aiohttp reports one as None: no close message came.
+    """
+    if call.ws is not ws:
+        return  # a newer connection has taken over
+    if ws.close_code in (None, 1006):
+        logger.warning(f"Connection dropped: {call_id}. Keeping the call for {RECONNECT_WINDOW}s")
+        call.expiry = asyncio.get_running_loop().call_later(
+            RECONNECT_WINDOW, lambda: asyncio.create_task(_forget_call(call_id)))
+    else:
+        await _forget_call(call_id)
+
+
+async def _forget_call(call_id: str) -> None:
+    """Clean up the mapping, and what the server and the graph remembered."""
+    call = CALLS.pop(call_id, None)
+    await forget(f"call:{call_id}")
+    delete_call_mapping(call_id)
+    logger.info(f"Call ended: {call.customer_id if call else call_id}")
+
+
 async def llm_websocket(request: web.Request) -> web.StreamResponse:
     """Handle Retell LLM WebSocket connections."""
     # Retell sends no auth on this socket; the secret path segment is the auth.
@@ -889,18 +947,8 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
     await ws.prepare(request)
 
     call_id = request.match_info.get("call_id", "unknown")
-
-    # Try to look up customer_id from database
-    customer_id = get_call_mapping(call_id)
-    logger.info(f"=== NEW CALL ===")
-    logger.info(f"Call ID: {call_id}")
-    logger.info(f"Initial customer_id from DB: {customer_id}")
-
-    # What was said before this call. Read once: the call itself comes from Retell's transcript,
-    # because our saved replies include ones the caller never heard.
-    earlier = None
     greeting = get_greeting()
-    last_reply = greeting  # for "can you repeat that?"
+    call = _join_call(call_id, ws, greeting)
 
     try:
         # No auto_reconnect: Retell would drop the call after 5 seconds without a ping reply,
@@ -911,7 +959,9 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
         await ws.send_str(json.dumps({
             "response_type": "update_agent", "agent_config": {"reminder_max_count": 2}}))
         # Retell doesn't ask for the greeting: the server opens the call with reply 0
-        await stream_text_to_retell(ws, greeting, 0)
+        if not call.greeted:
+            await stream_text_to_retell(ws, greeting, 0)
+            call.greeted = True
         async for msg in ws:
             if msg.type == web.WSMsgType.TEXT:
                 message_text = msg.data
@@ -934,17 +984,17 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                 metadata_customer_id = metadata.get("customer_id")
 
                 if metadata_customer_id:
-                    if metadata_customer_id != customer_id:
-                        earlier = None  # never keep another customer's messages
-                    customer_id = metadata_customer_id
-                    logger.info(f"Got customer_id from metadata: {customer_id}")
-                elif not customer_id:
+                    if metadata_customer_id != call.customer_id:
+                        call.earlier = None  # never keep another customer's messages
+                    call.customer_id = metadata_customer_id
+                    logger.info(f"Got customer_id from metadata: {call.customer_id}")
+                elif not call.customer_id:
                     # Fallback to call_id if nothing else works
-                    customer_id = call_id
-                    logger.info(f"Fallback to call_id as customer_id: {customer_id}")
+                    call.customer_id = call_id
+                    logger.info(f"Fallback to call_id as customer_id: {call_id}")
 
-                if earlier is None:
-                    earlier = _begin_call(customer_id, greeting)
+                if call.earlier is None:
+                    call.earlier = _begin_call(call.customer_id, greeting)
                 continue
 
             if interaction_type == "ping_pong":
@@ -962,12 +1012,13 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
             if interaction_type in ("response_required", "reminder_required"):
                 silent = interaction_type == "reminder_required"  # the caller has gone quiet
                 # Ensure we have a customer_id
-                if not customer_id:
-                    customer_id = call_id
-                    logger.warning(f"customer_id not set, using call_id: {customer_id}")
+                if not call.customer_id:
+                    call.customer_id = call_id
+                    logger.warning(f"customer_id not set, using call_id: {call_id}")
+                customer_id = call.customer_id
 
-                if earlier is None:  # no call_details
-                    earlier = _begin_call(customer_id, greeting)
+                if call.earlier is None:  # no call_details
+                    call.earlier = _begin_call(customer_id, greeting)
 
                 transcript = [{**t, "content": sanitize_message(t.get("content") or "")}
                               for t in data.get("transcript", [])]
@@ -1011,7 +1062,7 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                         plain=lambda messages: generate_response_streaming(messages, out, response_id),
                         retrieve=_retrieve_passages if search else None,
                         thread_id=f"call:{call_id}", turn_id=turn_id, voice=reply),
-                        earlier=earlier, silent=silent, last_reply=last_reply)
+                        earlier=call.earlier, silent=silent, last_reply=call.last_reply)
                     if turn["tools_used"] is not None:  # None: generate_response_streaming has finished it
                         await reply.finish(end_call=turn.get("end_call", False))
                     if silent:
@@ -1019,7 +1070,7 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                     response = turn["response"]
                     if search:
                         response = strip_citations(response)  # save what was actually spoken
-                    last_reply = response
+                    call.last_reply = response
 
                     # Calculate response time
                     response_time_ms = (time.time() - request_start) * 1000
@@ -1041,11 +1092,7 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
     except Exception as e:
         logger.error(f"WebSocket error: {e}", exc_info=True)
     finally:
-        # Clean up the mapping, and what the graph remembered
-        await forget(f"call:{call_id}")
-        if call_id:
-            delete_call_mapping(call_id)
-        logger.info(f"Call ended: {customer_id}")
+        await _leave_call(call_id, call, ws)
         await ws.close()
 
     return ws

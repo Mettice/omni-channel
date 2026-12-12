@@ -44,6 +44,7 @@ class FakeDB:
 
 class FakeWS:
     """Minimal stand-in for aiohttp's WebSocketResponse used by llm_websocket."""
+    close_code = 1000  # the caller hung up
 
     def __init__(self, events):
         self._events = [
