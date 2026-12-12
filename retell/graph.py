@@ -3,6 +3,9 @@ One turn, a chat message or what a caller just said, as a LangGraph graph (desig
 
     START -> route -> wants a person, or gave a contact -> handoff -> END
                    -> anything else -> retrieve -> agent -> check_reply -> END
+          on calls -> the caller is silent        -> check_in, then goodbye -> END
+                   -> "say that again"            -> repeat -> END
+                   -> "that's all, bye"           -> goodbye -> END
 
 The graph decides what runs next. It is not the safety guard: confirmation and
 run-once stay in ActionRunner and its database table, because a graph can't
@@ -23,12 +26,16 @@ from langgraph.runtime import Runtime
 
 try:
     from .agent import run_turn
+    from .dialogue import (
+        CHECK_IN, GOODBYE, asks_to_repeat, checked_in, for_rules, last_heard, only_says_here, wants_to_end)
     from .handoff import (
         ASK_REPLY, SECOND_MISS_REPLY, VOICE_ASK_REPLY, VOICE_SECOND_MISS, Handoff, after_reply,
         before_reply, before_voice_reply, for_speech, open_ticket, read_back)
     from .kb.prompting import build_kb_instructions
 except ImportError:  # flat import mode (python retell/server.py)
     from agent import run_turn
+    from dialogue import (
+        CHECK_IN, GOODBYE, asks_to_repeat, checked_in, for_rules, last_heard, only_says_here, wants_to_end)
     from handoff import (
         ASK_REPLY, SECOND_MISS_REPLY, VOICE_ASK_REPLY, VOICE_SECOND_MISS, Handoff, after_reply,
         before_reply, before_voice_reply, for_speech, open_ticket, read_back)
@@ -39,10 +46,14 @@ class ChatState(TypedDict, total=False):
     earlier: list                # on a call: messages from before it. The handoff rules ignore these
     history: list                # this conversation, without the current message
     message: str
+    silent: bool                 # on a call: no message, the caller has gone quiet
+    last_reply: str              # on a call: the last reply we sent, for "say that again"
+    next: str                    # the node chosen by route
     handoff: Optional[Handoff]
     passages: Optional[list]     # None = knowledge base off
     response: str
-    tools_used: Optional[list]   # None = tools off
+    tools_used: Optional[list]   # None = the model answered with tools off
+    end_call: bool               # set by goodbye
 
 
 @dataclass
@@ -68,17 +79,40 @@ def _customer_words(messages: list) -> list:
 
 
 async def _route(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
-    # Design 5: asking for a person, or giving the contact we asked for, doesn't need the LLM
-    if not runtime.context.can_escalate:
-        return {"handoff": None}
-    if runtime.context.voice:
+    history, message, voice = state["history"], state["message"], runtime.context.voice
+    if voice and state.get("silent"):
+        return {"next": "goodbye" if checked_in(history) else "check_in"}
+    # Design 5: asking for a person, or giving the contact we asked for, doesn't need the LLM.
+    # Before goodbye: "yes, bye" to "Is that right?" must still open the ticket.
+    handoff = None
+    if runtime.context.can_escalate and not voice:
+        handoff = before_reply(history, message)
+    elif runtime.context.can_escalate and not (checked_in(history) and only_says_here(message)):
         known = _customer_words(_all_messages(state))  # an email typed in an earlier chat counts
-        return {"handoff": before_voice_reply(state["history"], state["message"], known)}
-    return {"handoff": before_reply(state["history"], state["message"])}
+        handoff = before_voice_reply(for_rules(history), message, known)
+    if handoff:
+        return {"next": "handoff", "handoff": handoff}
+    if voice and asks_to_repeat(message) and last_heard(history, state.get("last_reply", "")):
+        return {"next": "repeat"}
+    if voice and wants_to_end(message, history[-1]["content"] if history else ""):
+        return {"next": "goodbye"}
+    return {"next": "retrieve"}
 
 
-def _after_route(state: ChatState) -> str:
-    return "handoff" if state["handoff"] else "retrieve"
+async def _check_in(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
+    await runtime.context.voice.say(CHECK_IN)
+    return {"response": CHECK_IN, "tools_used": []}
+
+
+async def _goodbye(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
+    await runtime.context.voice.say(GOODBYE)
+    return {"response": GOODBYE, "tools_used": [], "end_call": True}
+
+
+async def _repeat(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
+    text = last_heard(state["history"], state.get("last_reply", ""))
+    await runtime.context.voice.say(text, spoken=for_speech(text))
+    return {"response": text, "tools_used": []}
 
 
 async def _handoff(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
@@ -134,12 +168,19 @@ async def _check_reply(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
 CHAT_GRAPH = (
     StateGraph(ChatState, context_schema=ChatContext)
     .add_node("route", _route)
+    .add_node("check_in", _check_in)
+    .add_node("goodbye", _goodbye)
+    .add_node("repeat", _repeat)
     .add_node("handoff", _handoff)
     .add_node("retrieve", _retrieve)
     .add_node("agent", _agent)
     .add_node("check_reply", _check_reply)
     .add_edge(START, "route")
-    .add_conditional_edges("route", _after_route, ["handoff", "retrieve"])
+    .add_conditional_edges("route", lambda state: state["next"],
+                           ["check_in", "goodbye", "repeat", "handoff", "retrieve"])
+    .add_edge("check_in", END)
+    .add_edge("goodbye", END)
+    .add_edge("repeat", END)
     .add_edge("handoff", END)
     .add_edge("retrieve", "agent")
     .add_edge("agent", "check_reply")
@@ -148,6 +189,8 @@ CHAT_GRAPH = (
 )
 
 
-async def run_chat_turn(history: list, message: str, context: ChatContext, earlier: list = ()) -> ChatState:
+async def run_chat_turn(history: list, message: str, context: ChatContext, earlier: list = (),
+                        silent: bool = False, last_reply: str = "") -> ChatState:
     return await CHAT_GRAPH.ainvoke(
-        {"earlier": list(earlier), "history": history, "message": message}, context=context)
+        {"earlier": list(earlier), "history": history, "message": message, "silent": silent,
+         "last_reply": last_reply}, context=context)

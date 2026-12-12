@@ -55,6 +55,7 @@ try:
         close_http_client
     )
     from .intents import trigger_intent_webhook
+    from .dialogue import VOICE_FILLER
     from .graph import ChatContext, run_chat_turn
     from .handoff import voice_turns
     from .tools.actions import ActionRunner, action_store_from_env
@@ -111,6 +112,7 @@ except ImportError:
         close_http_client
     )
     from intents import trigger_intent_webhook
+    from dialogue import VOICE_FILLER
     from graph import ChatContext, run_chat_turn
     from handoff import voice_turns
     from tools.actions import ActionRunner, action_store_from_env
@@ -661,9 +663,6 @@ def _tool_runner(backend, tools: list, turn_id: str, customer_words=None):
 
 # --- Tools in voice calls ---
 
-VOICE_FILLER = "One moment, let me check that."
-
-
 def _voice_turn_id(call_id: str, transcript: list) -> str:
     """
     A turn = what the caller said since the agent last spoke. Retell can ask for several
@@ -718,8 +717,12 @@ class _VoiceReply:
             self._spoke = True
             await self._send(VOICE_FILLER)
 
-    async def finish(self):
-        await self._send("", complete=True)
+    async def finish(self, end_call: bool = False):
+        """end_call: Retell hangs up once everything is spoken, or stays if the caller interrupts."""
+        if not end_call:
+            return await self._send("", complete=True)
+        await self._ws.send_str(json.dumps({"response_type": "response", "response_id": self._response_id,
+                                            "content": "", "content_complete": True, "end_call": True}))
 
 
 class _FillerBackend:
@@ -882,8 +885,12 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
     # What was said before this call. Read once: the call itself comes from Retell's transcript,
     # because our saved replies include ones the caller never heard.
     earlier = None
+    last_reply = ""  # for "can you repeat that?"
 
     try:
+        # Two reminders when the caller goes quiet: check in, then say goodbye. Retell's default is one.
+        await ws.send_str(json.dumps({
+            "response_type": "update_agent", "agent_config": {"reminder_max_count": 2}}))
         async for msg in ws:
             if msg.type == web.WSMsgType.TEXT:
                 message_text = msg.data
@@ -933,7 +940,8 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                 # Just a transcript update, no response needed
                 continue
 
-            if interaction_type == "response_required":
+            if interaction_type in ("response_required", "reminder_required"):
+                silent = interaction_type == "reminder_required"  # the caller has gone quiet
                 # Ensure we have a customer_id
                 if not customer_id:
                     customer_id = call_id
@@ -955,7 +963,7 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                         break
 
                 # If no user message yet, send greeting
-                if not last_user_msg and not greeting_sent:
+                if not last_user_msg and not greeting_sent and not silent:
                     greeting = get_greeting()
                     logger.info(f"Streaming greeting to {customer_id}")
                     await stream_text_to_retell(ws, greeting, response_id)
@@ -963,24 +971,25 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                     start_conversation(customer_id, "voice")
                     track_message(customer_id, "agent", "voice")
                     greeting_sent = True
+                    last_reply = greeting
                     continue
 
-                if last_user_msg:
+                if last_user_msg and not silent:
                     save_message(customer_id, "user", last_user_msg)
                     track_message(customer_id, "user", "voice")
                     greeting_sent = True  # User spoke, so greeting phase is over
 
                 # Empty when the caller said nothing new: repeating an old "yes" after a new
                 # question would look like the answer to it.
-                prompt = said if last_user_msg else "greet the customer warmly"
+                prompt = said if last_user_msg or silent else "greet the customer warmly"
 
                 logger.info(f"Generating response for {customer_id} ({len(prompt)} characters)")
 
                 try:
-                    search = KB_ENABLED and last_user_msg
+                    search = KB_ENABLED and last_user_msg and not silent
                     # Never speak "[1]", even if the LLM writes it
                     out = _CitationStrippingWS(ws) if search else ws
-                    tools = _offered_tools() if last_user_msg else []
+                    tools = _offered_tools() if last_user_msg and not silent else []
                     reply = _VoiceReply(out, response_id)
                     runner = _tool_runner(_FillerBackend(_get_tool_backend(), reply), tools,
                                           turn_id=_voice_turn_id(call_id, transcript)) if tools else None
@@ -989,12 +998,16 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                         tools=tools, can_escalate=_can_escalate(tools), runner=runner,
                         complete=reply.complete,
                         plain=lambda messages: generate_response_streaming(messages, out, response_id),
-                        retrieve=_retrieve_passages if search else None, voice=reply), earlier=earlier)
-                    if tools:  # without tools, generate_response_streaming has already finished it
-                        await reply.finish()
+                        retrieve=_retrieve_passages if search else None, voice=reply),
+                        earlier=earlier, silent=silent, last_reply=last_reply)
+                    if turn["tools_used"] is not None:  # None: generate_response_streaming has finished it
+                        await reply.finish(end_call=turn.get("end_call", False))
+                    if silent:
+                        continue  # not part of the conversation: nothing to save
                     response = turn["response"]
                     if search:
                         response = strip_citations(response)  # save what was actually spoken
+                    last_reply = response
 
                     # Calculate response time
                     response_time_ms = (time.time() - request_start) * 1000

@@ -128,7 +128,9 @@ Inside the WebSocket loop:
    - No user text yet → stream the greeting word by word (`:586`, `stream_text_to_retell` at `:478`).
    - Otherwise: save the user's words, call OpenAI **with streaming** (`:614`, `llm.py:100`). Each token is sent to Retell as it arrives, so speech can start early.
    - Save the full reply, then start background intent detection (`:628`).
-5. **Call ends**: delete the call mapping (`:641`).
+   - "Say that again" and "that's all, bye" are answered by code, without the model (`dialogue.py`). A goodbye sets `end_call`, and Retell hangs up once it has been spoken.
+5. **`reminder_required`**: the caller has gone quiet. The first time, ask "Are you still there?"; the second time, say goodbye and end the call. Nothing is saved.
+6. **Call ends**: delete the call mapping (`:641`).
 
 ```mermaid
 sequenceDiagram

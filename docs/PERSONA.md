@@ -53,6 +53,8 @@ The demo company and its policies are invented. See [the knowledge base](kb/READ
 
 The greeting doesn't list every service on a call, because callers stop listening.
 
+On a call, code says the goodbye and hangs up, but only after a clear "that's all" or "bye". If there's any doubt, it stays on the line.
+
 ## Difficult moments
 
 ### An angry customer
@@ -79,7 +81,7 @@ Take the new detail, repeat only what changed, and carry on: "No problem, 300 ca
 
 ### Silence on a call
 
-Check once: "Are you still there?" If there's no answer, close politely. Never fill the silence with more information.
+Check once: "Are you still there?" If there's no answer, say goodbye and end the call. Never fill the silence with more information.
 
 ### Off-topic questions
 

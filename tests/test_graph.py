@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "N8N_WEBHOOK_BASE"):
     os.environ[_k] = ""
 
+from retell.dialogue import CHECK_IN, GOODBYE  # noqa: E402
 from retell.graph import CHAT_GRAPH, ChatContext, ChatState, run_chat_turn  # noqa: E402
 from retell.handoff import ASK_REPLY, SECOND_MISS_REPLY, VOICE_ASK_REPLY, VOICE_SECOND_MISS  # noqa: E402
 from retell.kb.prompting import DONT_KNOW_OFFER  # noqa: E402
@@ -67,11 +68,11 @@ class GraphTest(unittest.IsolatedAsyncioTestCase):
                       can_escalate=True, runner=runner, complete=complete, plain=plain, retrieve=retrieve)
         return ChatContext(**{**values, **changes})
 
-    async def send(self, message, history=(), earlier=(), **changes):
+    async def send(self, message, history=(), earlier=(), state_in={}, **changes):
         """Returns (nodes that ran, final state)."""
         ctx = self.context(**changes)
         ran, state = [], {}
-        async for step in CHAT_GRAPH.astream({"history": list(history), "message": message, "earlier": list(earlier)},
+        async for step in CHAT_GRAPH.astream({"history": list(history), "message": message, "earlier": list(earlier), **state_in},
                                              context=ctx, stream_mode="updates"):
             for node, update in step.items():
                 ran.append(node)
@@ -124,12 +125,15 @@ class ChatGraphTest(GraphTest):
         edges = {(e.source, e.target, e.conditional) for e in CHAT_GRAPH.get_graph().edges}
         self.assertEqual(edges, {
             ("__start__", "route", False), ("route", "handoff", True), ("route", "retrieve", True),
+            ("route", "check_in", True), ("route", "goodbye", True), ("route", "repeat", True),
+            ("check_in", "__end__", False), ("goodbye", "__end__", False), ("repeat", "__end__", False),
             ("handoff", "__end__", False), ("retrieve", "agent", False), ("agent", "check_reply", False),
             ("check_reply", "__end__", False)})
 
     def test_identity_is_not_part_of_the_state(self):
         self.assertEqual(set(ChatState.__annotations__),
-                         {"earlier", "history", "message", "handoff", "passages", "response", "tools_used"})
+                         {"earlier", "history", "message", "silent", "last_reply", "next", "handoff", "passages",
+                          "response", "tools_used", "end_call"})
 
 
 class VoiceGraphTest(GraphTest):
@@ -182,6 +186,38 @@ class VoiceGraphTest(GraphTest):
     async def test_a_miss_before_the_call_is_not_the_first_of_two(self):
         _, _, spoken = await self.call("a visit?", earlier=MISSED, answer=DONT_KNOW_OFFER)
         self.assertEqual(spoken, [DONT_KNOW_OFFER])
+
+    async def test_silence_is_a_check_in_then_goodbye_without_the_model(self):
+        ran, state, spoken = await self.call("", MISSED, state_in={"silent": True})
+        self.assertEqual((ran, spoken), (["route", "check_in"], [CHECK_IN]))
+        self.assertNotIn("end_call", state)
+        asked = [MISSED[0], {"role": "assistant", "content": f"{DONT_KNOW_OFFER} {CHECK_IN}"}]
+        ran, state, spoken = await self.call("", asked, state_in={"silent": True})
+        self.assertEqual((ran, spoken), (["route", "goodbye"], [GOODBYE]))
+        self.assertTrue(state["end_call"])
+        self.assertEqual((self.prompts, self.searches), ([], []))
+
+    async def test_the_caller_says_goodbye(self):
+        ran, state, spoken = await self.call("no, that's all", MISSED)
+        self.assertEqual((ran, spoken, state["end_call"]), (["route", "goodbye"], [GOODBYE], True))
+
+    async def test_a_repeat_is_the_last_reply_without_the_model(self):
+        ran, state, spoken = await self.call("can you repeat that?", MISSED, state_in={"last_reply": DONT_KNOW_OFFER})
+        self.assertEqual((ran, spoken), (["route", "repeat"], [DONT_KNOW_OFFER]))
+        self.assertEqual((self.prompts, state["response"]), ([], DONT_KNOW_OFFER))
+
+    async def test_i_am_here_does_not_confirm_a_phone_number(self):
+        t = [{"role": "user", "content": "a manager"}, {"role": "assistant", "content": VOICE_ASK_REPLY},
+             {"role": "user", "content": "699 123 456"},
+             {"role": "assistant", "content": f"I have 6 9 9, 1 2 3, 4 5 6. Is that right? {CHECK_IN}"}]
+        ran, _, _ = await self.call("yes, I'm here", t)
+        self.assertEqual(ran, NORMAL)
+
+    async def test_chat_has_no_hang_up_and_no_repeat(self):
+        for message in ("that's all, bye", "can you repeat that?"):
+            ran, state = await self.send(message, MISSED)
+            self.assertEqual(ran, NORMAL)
+            self.assertNotIn("end_call", state)
 
     async def test_nothing_new_said_adds_no_empty_message(self):
         seen = []

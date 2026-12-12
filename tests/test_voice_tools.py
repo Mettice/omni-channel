@@ -30,6 +30,8 @@ for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "
 from aiohttp.test_utils import make_mocked_request  # noqa: E402
 
 from retell import llm, server  # noqa: E402
+from retell.dialogue import CHECK_IN, GOODBYE  # noqa: E402
+from retell.handoff import VOICE_ASK_REPLY  # noqa: E402
 from retell.kb.prompting import DONT_KNOW_OFFER  # noqa: E402
 from retell.tools.actions import MemoryActionStore  # noqa: E402
 from retell.tools.backends import DemoBackend  # noqa: E402
@@ -114,6 +116,9 @@ def asks(name, args, text=""):
                     "function": {"name": name, "arguments": json.dumps(args)}}])
 
 
+SILENCE = ("silence", "")
+
+
 def says(text):
     return (text, None)
 
@@ -158,13 +163,20 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
         return [(m["role"], m["content"]) for m in self.requests[-1]["messages"][1:]]
 
     async def call(self, *transcripts, first=()):
-        """One response_required per transcript. Returns the spoken text of each reply."""
-        ws = FakeWS([*first] + [{"interaction_type": "response_required", "response_id": i, "transcript": [
-            {"role": r, "content": c} for r, c in t]} for i, t in enumerate(transcripts)])
+        """
+        One response_required per transcript (reminder_required if it ends with SILENCE).
+        Returns the spoken text of each reply.
+        """
+        ws = FakeWS([*first] + [{
+            "interaction_type": "reminder_required" if t and t[-1] == SILENCE else "response_required",
+            "response_id": i, "transcript": [{"role": u[0], "content": u[1]} for u in t if u != SILENCE],
+        } for i, t in enumerate(transcripts)])
         with mock.patch.object(server.web, "WebSocketResponse", lambda *a, **k: ws):
             await server.llm_websocket(make_mocked_request(
                 "GET", "/llm-websocket/s3cret/call1", match_info={"secret": "s3cret", "call_id": "call1"}))
-        self.events = [json.loads(s) for s in ws.sent]
+        sent = [json.loads(s) for s in ws.sent]
+        self.settings = [e["agent_config"] for e in sent if e.get("response_type") == "update_agent"]
+        self.events = [e for e in sent if "response_id" in e]
         for i in range(len(transcripts)):
             done = [e["content_complete"] for e in self.events if e["response_id"] == i]
             self.assertEqual((done.count(True), done[-1]), (1, True))  # completed exactly once, at the end
@@ -308,6 +320,64 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
         self.script = [says("Are you there?")]
         await self.call([("user", "yes"), ("agent", "Shall I send the quote?")])
         self.assertEqual(self.conversation(), [("user", "yes"), ("assistant", "Shall I send the quote?")])
+
+    # --- Silence, repeats and hanging up (design 6, step 4) ---
+
+    def hung_up(self):
+        return [e["response_id"] for e in self.events if e.get("end_call")]
+
+    async def test_silence_checks_in_once_then_ends_the_call(self):
+        t = [("agent", "Hello"), ("user", "hi"), ("agent", "How can I help?")]
+        spoken = await self.call(t + [SILENCE], t + [("agent", CHECK_IN), SILENCE])
+        self.assertEqual(spoken, [CHECK_IN, GOODBYE])
+        self.assertEqual(self.hung_up(), [1])
+        self.assertTrue(self.events[-1]["content_complete"])
+        self.assertEqual((self.requests, self.rows), ([], []))  # no model call, nothing saved
+        self.assertEqual(self.settings, [{"reminder_max_count": 2}])  # Retell sends only one by default
+
+    async def test_a_caller_who_never_speaks(self):
+        hello = server.get_greeting()
+        spoken = await self.call([], [("agent", hello), SILENCE], [("agent", hello), ("agent", CHECK_IN), SILENCE])
+        self.assertEqual(spoken, [hello, CHECK_IN, GOODBYE])
+        self.assertEqual(self.hung_up(), [2])
+
+    async def test_speaking_after_the_check_in_carries_on(self):
+        self.script = [says("Two weeks.")]
+        t = [("user", "hi"), ("agent", "How can I help?"), ("agent", CHECK_IN), ("user", "how long by road")]
+        self.assertEqual(await self.call(t), ["Two weeks."])
+        self.assertEqual(await self.call(t + [("agent", "Two weeks."), SILENCE]), [CHECK_IN])  # starts again
+        self.assertEqual(self.hung_up(), [])
+
+    async def test_silence_never_confirms_a_quote(self):
+        ask = "Quote for 200 cartons to Nigeria. Shall I send it?"
+        self.script = [asks("request_quote", QUOTE), says(ask)]
+        t = [("user", "quote me 200 cartons")]
+        await self.call(t, t + [("agent", ask), SILENCE], t + [("agent", ask), ("agent", CHECK_IN), SILENCE])
+        self.assertEqual((self.backend.calls, self.hung_up()), ([], [2]))
+
+    async def test_yes_after_the_check_in_confirms_the_phone_number(self):
+        back = "I have 6 9 9, 1 2 3, 4 5 6. Is that right?"
+        [done] = await self.call([("user", "I want a manager"), ("agent", VOICE_ASK_REPLY), ("user", "699 123 456"),
+                                  ("agent", back), ("agent", CHECK_IN), ("user", "yes")])
+        self.assertIn("passed this to our team", done)
+        self.assertEqual(next(iter(self.store.rows.values()))["args"]["contact"], "699123456")
+
+    async def test_repeat_says_a_cut_off_reply_in_full(self):
+        self.script = [says("We ship by sea, by air and by road.")]
+        t = [("user", "how do you ship")]
+        spoken = await self.call(t, t + [("agent", "We ship by"), ("user", "sorry, say that again?")])
+        self.assertEqual(spoken, ["We ship by sea, by air and by road."] * 2)
+        self.assertEqual(len(self.requests), 1)
+
+    async def test_goodbye_ends_the_call_even_without_tools(self):
+        for tools_on in (True, False):
+            with mock.patch.object(server, "TOOLS_ENABLED", tools_on):
+                t = [("user", "how long"), ("agent", "Three weeks."), ("user", "no, that's all")]
+                self.assertEqual(await self.call(t), [GOODBYE])
+                self.assertEqual(self.hung_up(), [0])
+        self.script = [says("Sure, which product?")]
+        await self.call([("user", "Goodbye to my old supplier, I want a quote")])
+        self.assertEqual(self.hung_up(), [])
 
     async def test_an_email_typed_in_the_chat_before_the_call_is_still_used(self):
         self.saved = [{"role": "user", "content": "my email is ana@example.com"}]
