@@ -1,5 +1,5 @@
 """
-Handing off to a person (design 5, step 1).
+Handing off to a person (design 5, steps 1 and 2).
 
 - The bot only offers a person when it can really create a ticket.
 - A ticket carries a way to reach the customer, taken from the customer's own
@@ -11,15 +11,18 @@ Run: python -m unittest discover -s tests
 """
 import json
 import os
+import re
 import sys
 import unittest
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "N8N_WEBHOOK_BASE"):
     os.environ[_k] = ""
 
-from retell.handoff import contact_error  # noqa: E402
+from retell.handoff import (  # noqa: E402
+    ASK_REPLY, SECOND_MISS_REPLY, Handoff, after_reply, before_reply, contact_error, open_ticket)
 from retell.kb.prompting import DONT_KNOW, DONT_KNOW_OFFER, build_kb_instructions, is_dont_know  # noqa: E402
 from retell.kb.retriever import Passage  # noqa: E402
 from retell.tools.actions import ActionRunner, MemoryActionStore  # noqa: E402
@@ -83,6 +86,24 @@ class ContactTest(unittest.TestCase):
             parse_tool_call("escalate_to_human", json.dumps({"reason": "other", "summary": "x"}), "fmcg")
 
 
+def user(text):
+    return {"role": "user", "content": text}
+
+
+def bot(text):
+    return {"role": "assistant", "content": text}
+
+
+class RecordingBackend(DemoBackend):
+    def __init__(self):
+        super().__init__()
+        self.calls, self.result = [], None
+
+    async def run(self, tool, args, customer_id, key):
+        self.calls.append((tool, args))
+        return self.result or await super().run(tool, args, customer_id, key)
+
+
 class RunnerContactTest(unittest.IsolatedAsyncioTestCase):
     async def test_refused_contact_creates_no_ticket(self):
         store = MemoryActionStore()
@@ -90,6 +111,120 @@ class RunnerContactTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("error", await runner.run("escalate_to_human", ticket("made@up.com"), CUSTOMER, "k"))
         self.assertEqual(store.rows, {})
         self.assertEqual((await runner.run("escalate_to_human", ticket(""), CUSTOMER, "k"))["status"], "escalated")
+
+
+class RuleTest(unittest.TestCase):
+    """before_reply runs before the LLM and after_reply after it. Both only read messages."""
+
+    def test_asking_for_a_person_asks_for_a_contact_first(self):
+        for text in ("I want to speak to a manager", "Can I talk to a real person please?", "get me a HUMAN",
+                     "I need someone senior", "connect me to a person"):
+            with self.subTest(text=text):
+                self.assertEqual(before_reply([], text), Handoff("ask_contact", "customer_request"))
+
+    def test_ordinary_messages_are_left_to_the_model(self):
+        for text in ("How long does shipping take?", "Is it safe for human consumption?", "yes", "How do I file a complaint?"):
+            with self.subTest(text=text):
+                self.assertIsNone(before_reply([], text))
+
+    def test_yes_to_the_offer_counts_as_asking(self):
+        offered = [bot(DONT_KNOW_OFFER)]
+        self.assertEqual(before_reply(offered, "Yes, please!").action, "ask_contact")
+        self.assertIsNone(before_reply(offered, "yes but first, what is the minimum order?"))
+        self.assertIsNone(before_reply(offered, "no thanks"))
+
+    def test_answering_with_a_contact_opens_the_ticket(self):
+        asked = [user("a manager please"), bot(ASK_REPLY)]
+        for text, contact in (("ana@example.com", "ana@example.com"), ("It's Ana@Example.com.", "Ana@Example.com"),
+                              ("call +237 699 123 456 after 5", "+237 699 123 456")):
+            with self.subTest(text=text):
+                self.assertEqual(before_reply(asked, text), Handoff("open_ticket", "customer_request", contact))
+
+    def test_things_that_are_not_a_contact(self):
+        asked = [bot(ASK_REPLY)]
+        for text in ("Where is SHP-48213?", "I ordered on 2026-12-28", "container MSKU1234567", "actually, how much is rice?"):
+            with self.subTest(text=text):
+                self.assertIsNone(before_reply(asked, text))  # changed their mind: a normal answer
+
+    def test_insisting_without_a_contact_still_opens_the_ticket(self):
+        self.assertEqual(before_reply([bot(ASK_REPLY)], "no, just get me a human"),
+                         Handoff("open_ticket", "customer_request", ""))
+
+    def test_an_email_given_earlier_is_not_asked_for_again(self):
+        self.assertEqual(before_reply([user("I'm bo@example.com"), bot("Hi Bo")], "I want a manager"),
+                         Handoff("open_ticket", "customer_request", "bo@example.com"))
+        # ... but only if the customer wrote it
+        self.assertEqual(before_reply([bot("Write to sales@example.com")], "I want a manager").action, "ask_contact")
+
+    def test_two_misses_in_a_row(self):
+        miss = [user("a tour?"), bot(DONT_KNOW_OFFER)]
+        self.assertIsNone(after_reply([], DONT_KNOW_OFFER))
+        self.assertEqual(after_reply(miss, DONT_KNOW_OFFER), Handoff("ask_contact", "cannot_answer"))
+        self.assertIsNone(after_reply(miss, "Rice is in 25 kg bags [1]."))
+        self.assertIsNone(after_reply(miss + [user("rice?"), bot("25 kg bags [1].")], DONT_KNOW_OFFER))
+
+    def test_misses_never_ask_twice_or_open_a_ticket_nobody_wanted(self):
+        ignored = [bot(SECOND_MISS_REPLY)]  # asked, and the customer asked something else instead
+        self.assertIsNone(after_reply(ignored, DONT_KNOW_OFFER))
+
+
+class OpenTicketTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.store, self.backend, self.turn = MemoryActionStore(), RecordingBackend(), 0
+        self.now = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+
+    async def open(self, contact="", words=("I want a manager",), customer=CUSTOMER):
+        self.turn += 1
+        runner = ActionRunner(self.backend, self.store, tools_for("fmcg"), turn_id=f"t{self.turn}",
+                              now=lambda: self.now, customer_words=list(words) + [contact])
+        return await open_ticket(runner, customer, Handoff("open_ticket", "customer_request", contact))
+
+    async def test_ticket_has_the_contact_and_the_customers_words(self):
+        reply, ok = await self.open("ana@example.com", ["old", "x", "Pallet broke", "I want a manager"])
+        self.assertTrue(ok)
+        self.assertRegex(reply, r"reference is T-[0-9A-F]{6}")
+        args = self.backend.calls[0][1]
+        self.assertEqual((args["reason"], args["contact"]), ("customer_request", "ana@example.com"))
+        self.assertIn("Pallet broke", args["summary"])
+        self.assertNotIn("old", args["summary"])  # the last few messages, not the whole history
+
+    async def test_long_messages_fit_the_summary_limit(self):
+        await self.open("", ["x" * 1900, "y" * 1900])
+        parse_tool_call("escalate_to_human", json.dumps(self.backend.calls[0][1]), "fmcg")
+
+    async def test_no_contact_is_said_plainly(self):
+        self.assertIn("no contact details", (await self.open())[0])
+
+    async def test_second_request_within_two_hours_gets_the_same_ticket(self):
+        first, _ = await self.open("ana@example.com")
+        ref = re.search(r"T-[0-9A-F]{6}", first).group()
+        again, ok = await self.open()
+        self.assertTrue(ok)
+        self.assertIn(ref, again)
+        self.assertIn("already", again)
+        self.assertEqual(len(self.backend.calls), 1)
+        self.assertNotIn(ref, (await self.open(customer="c_" + "B" * 22))[0])  # never another customer's
+        self.now += timedelta(hours=2, minutes=1)
+        await self.open("ana@example.com")
+        self.assertEqual(len(self.backend.calls), 3)
+
+    async def test_a_contact_given_later_opens_a_useful_ticket(self):
+        await self.open()
+        await self.open("ana@example.com")
+        self.assertEqual(len(self.backend.calls), 2)
+
+    async def test_failures_are_told_honestly(self):
+        self.backend.result = {"error": "x", "reference": "T-ABC123"}  # may or may not have arrived
+        reply, ok = await self.open()
+        self.assertFalse(ok)
+        self.assertIn("T-ABC123", reply)
+        self.assertIn("couldn't confirm", reply)
+        self.backend.result = {"error": "x"}  # never sent
+        reply, ok = await self.open()
+        self.assertFalse(ok)
+        self.assertIn("couldn't reach our team", reply)
+        self.store.find_recent_done = None  # database broken
+        self.assertIn("couldn't reach our team", (await self.open())[0])
 
 
 if __name__ == "__main__":

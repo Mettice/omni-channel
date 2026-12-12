@@ -106,7 +106,7 @@ class N8nBackend:
             body["reference"] = _ref(spec.ref_prefix, idempotency_key)
             failed = {"error": f"No confirmation came back, so it is not known whether the request went through. "
                                f"Tell the customer this, give them reference {body['reference']}, "
-                               f"and do not say it was sent."}
+                               f"and do not say it was sent.", "reference": body["reference"]}
         try:
             async with httpx.AsyncClient(transport=self._transport, timeout=self._timeout) as client:
                 res = await client.post(self._base + spec.path, json=body,

@@ -56,6 +56,7 @@ try:
     )
     from .intents import trigger_intent_webhook
     from .agent import run_turn
+    from .handoff import ASK_REPLY, SECOND_MISS_REPLY, after_reply, before_reply, open_ticket
     from .tools.actions import ActionRunner, action_store_from_env
     from .tools.backends import DemoBackend, N8nBackend
     from .tools.registry import tools_for
@@ -111,6 +112,7 @@ except ImportError:
     )
     from intents import trigger_intent_webhook
     from agent import run_turn
+    from handoff import ASK_REPLY, SECOND_MISS_REPLY, after_reply, before_reply, open_ticket
     from tools.actions import ActionRunner, action_store_from_env
     from tools.backends import DemoBackend, N8nBackend
     from tools.registry import tools_for
@@ -564,12 +566,17 @@ async def chat(request: web.Request) -> web.StreamResponse:
     track_message(customer_id, "user", "chat")
 
     tools = _offered_tools()
+    can_escalate = _can_escalate(tools)
+    # Design 5: asking for a person, or giving the contact we asked for, doesn't need the LLM
+    handoff = before_reply(history, message) if can_escalate else None
     system_prompt = get_system_prompt()
     passages = None  # None = knowledge base off: old behaviour, no sources in the reply
-    if KB_ENABLED:
+    if KB_ENABLED and handoff:
+        passages = []
+    elif KB_ENABLED:
         passages = await _retrieve_passages(message, history)
         system_prompt += "\n\n" + build_kb_instructions(
-            passages, tools_available=bool(tools), can_escalate=_can_escalate(tools))
+            passages, tools_available=bool(tools), can_escalate=can_escalate)
 
     messages = [{"role": "system", "content": system_prompt}] + history + [{"role": "user", "content": message}]
     tools_used = None  # None = tools off: old behaviour
@@ -579,9 +586,17 @@ async def chat(request: web.Request) -> web.StreamResponse:
             customer_words = [m["content"] for m in history if m["role"] == "user"] + [message]
             runner = _tool_runner(_get_tool_backend(), tools, turn_id=uuid.uuid4().hex,
                                   customer_words=customer_words)
-            reply = await run_turn(messages, tools, chat_completion, runner,
-                                   customer_id=customer_id, domain=DOMAIN)
-            response, tools_used = reply.text, reply.tools_used
+            if handoff and handoff.action == "open_ticket":
+                response, ok = await open_ticket(runner, customer_id, handoff)
+                tools_used = [{"name": "escalate_to_human", "ok": ok}]
+            elif handoff:
+                response, tools_used = ASK_REPLY, []
+            else:
+                reply = await run_turn(messages, tools, chat_completion, runner,
+                                       customer_id=customer_id, domain=DOMAIN)
+                response, tools_used = reply.text, reply.tools_used
+                if can_escalate and after_reply(history, response):
+                    response = SECOND_MISS_REPLY
         else:
             response = await generate_response(messages)
     except Exception as e:

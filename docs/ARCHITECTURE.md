@@ -193,6 +193,12 @@ There are two ways to act on what a customer wants, and only one is active at a 
 
 With write tools on, detected intents are still saved to `analytics_intents`, but their webhooks don't fire: both would escalate the same message. With read tools only, the webhooks stay on, because they are then the only way to reach a person.
 
+**Handoff rule** (`retell/handoff.py`, chat only for now). With write tools on, the server also steps in itself, without asking the model:
+
+- The customer asks for a person, or says yes to the bot's offer of one: the server asks once for an email or phone number, then opens a ticket.
+- The bot can't answer twice in a row: the server asks for a contact.
+- A customer gets one automatic ticket every 2 hours. Asking again returns the same reference.
+
 The rest of this section describes the intent path.
 
 ```mermaid

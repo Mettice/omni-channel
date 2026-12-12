@@ -114,13 +114,20 @@ class ActionRunner:
             logger.error(f"Tool {tool} failed for action {row['id']}: {e}", exc_info=True)
             result = {"error": "The request could not be sent right now. Offer to connect the customer to a person."}
         status = "failed" if "error" in result else "done"
-        await asyncio.to_thread(self.store.finish, row["id"], status, result)
+        try:
+            await asyncio.to_thread(self.store.finish, row["id"], status, result)
+        except Exception as e:
+            # The action already happened: report its real result, even if we can't record it
+            logger.error(f"Could not record the result of action {row['id']}: {type(e).__name__}")
         return result
+
+    async def recent_done(self, tool: str, customer_id: str, within: timedelta) -> Optional[dict]:
+        return await asyncio.to_thread(self.store.find_recent_done, customer_id, tool, self.now() - within)
 
     def _row(self, customer_id, tool, args, h, key, status) -> dict:
         return {"id": str(uuid.uuid4()), "customer_id": customer_id, "tool": tool, "args": args,
                 "args_hash": h, "status": status, "idempotency_key": key, "turn_id": self.turn_id,
-                "result": None, "expires_at": None}
+                "result": None, "expires_at": None, "created_at": self.now().isoformat()}
 
 
 def _parse(value) -> datetime:
@@ -165,6 +172,11 @@ class MemoryActionStore:
     def get_by_key(self, key: str) -> Optional[dict]:
         return next((dict(r) for r in self.rows.values() if r["idempotency_key"] == key), None)
 
+    def find_recent_done(self, customer_id: str, tool: str, since: datetime) -> Optional[dict]:
+        matches = [r for r in self.rows.values() if (r["customer_id"], r["tool"], r["status"])
+                   == (customer_id, tool, "done") and _parse(r["created_at"]) >= since]
+        return dict(matches[-1]) if matches else None
+
 
 class SupabaseActionStore:
     """Table tool_actions (migration 004), with the server-only service-role key."""
@@ -208,6 +220,11 @@ class SupabaseActionStore:
 
     def get_by_key(self, key: str) -> Optional[dict]:
         rows = self._t().select("*").eq("idempotency_key", key).limit(1).execute().data
+        return rows[0] if rows else None
+
+    def find_recent_done(self, customer_id: str, tool: str, since: datetime) -> Optional[dict]:
+        rows = (self._t().select("*").eq("customer_id", customer_id).eq("tool", tool).eq("status", "done")
+                .gte("created_at", since.isoformat()).order("created_at", desc=True).limit(1).execute().data)
         return rows[0] if rows else None
 
 

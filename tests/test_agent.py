@@ -268,7 +268,7 @@ class ChatWithToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.escalate("it's ana@example.com", "ana@example.com"))
         self.assertTrue(await self.escalate("yes please", "bo@example.com",
                                             [{"role": "user", "content": "I'm bo@example.com"}]))
-        self.assertFalse(await self.escalate("a manager", "sales@example.com",
+        self.assertFalse(await self.escalate("please help", "sales@example.com",
                                              [{"role": "assistant", "content": "Write to sales@example.com"}]))
         self.assertEqual(len(self.backend.calls), 2)
 
@@ -283,6 +283,53 @@ class ChatWithToolsTest(unittest.IsolatedAsyncioTestCase):
                 self.model.replies = [says(text)]
                 await self.send("What is your CEO's name?")
                 self.assertIn(text, self.model.requests[0]["messages"][0]["content"])
+
+    async def talk(self, *turns, store=True):
+        """Each turn: (customer message, model reply or None if the model must not be called)."""
+        store, history, out = MemoryActionStore() if store else None, [], []
+
+        async def passages(*args):
+            return []
+
+        server._get_action_store = lambda: store
+        server.get_customer_messages = lambda cid: list(history)
+        with mock.patch.object(server, "KB_ENABLED", True), mock.patch.object(server, "_retrieve_passages", passages):
+            for message, reply in turns:
+                self.model.requests.clear()
+                self.model.replies = [says(reply)] if reply else []
+                status, body = await self.send(message)
+                self.assertEqual((status, len(self.model.requests)), (200, 1 if reply else 0))
+                history += [{"role": "user", "content": message}, {"role": "assistant", "content": body["response"]}]
+                out.append(body)
+        return out
+
+    async def test_asking_for_a_manager_gets_a_ticket_without_the_model(self):
+        ask, ticket = await self.talk(("I want to speak to a manager", None), ("ana@example.com", None))
+        self.assertIn("email or phone number", ask["response"])
+        self.assertEqual(ask["tools_used"], [])
+        self.assertRegex(ticket["response"], r"T-[0-9A-F]{6}")
+        self.assertEqual(ticket["tools_used"], [{"name": "escalate_to_human", "ok": True}])
+        self.assertEqual([c[0] for c in self.backend.calls], ["escalate_to_human"])
+        self.assertEqual(self.rows[-1], ("agent", ticket["response"]))
+
+    async def test_changing_the_subject_gets_a_normal_answer(self):
+        _, answer = await self.talk(("I want a manager", None), ("actually, do you sell rice?", "Yes, in 25 kg bags."))
+        self.assertEqual(answer["response"], "Yes, in 25 kg bags.")
+        self.assertEqual(self.backend.calls, [])
+
+    async def test_second_miss_asks_for_a_contact_then_opens_a_ticket(self):
+        one, two, three = await self.talk(("Can I tour the warehouse?", DONT_KNOW_OFFER),
+                                          ("Is there any way to visit?", DONT_KNOW_OFFER), ("ana@example.com", None))
+        self.assertEqual(one["response"], DONT_KNOW_OFFER)
+        self.assertIn("email or phone number", two["response"])
+        self.assertFalse(two["grounded"])
+        self.assertIn("T-", three["response"])
+        self.assertEqual(len(self.backend.calls), 1)
+
+    async def test_without_a_way_to_escalate_the_rule_is_off(self):
+        out = await self.talk(("I want a manager", "Please email us."), ("a tour?", DONT_KNOW), ("a visit?", DONT_KNOW),
+                              store=False)
+        self.assertEqual([o["response"] for o in out], ["Please email us.", DONT_KNOW, DONT_KNOW])
 
     async def test_quote_needs_a_yes_in_a_later_message(self):
         store = MemoryActionStore()
