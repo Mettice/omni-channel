@@ -55,15 +55,12 @@ try:
         close_http_client
     )
     from .intents import trigger_intent_webhook
-    from .agent import run_turn
     from .graph import ChatContext, run_chat_turn
-    from .handoff import (
-        VOICE_ASK_REPLY, VOICE_SECOND_MISS, after_reply, before_voice_reply, for_speech, open_ticket,
-        read_back, voice_turns)
+    from .handoff import voice_turns
     from .tools.actions import ActionRunner, action_store_from_env
     from .tools.backends import DemoBackend, N8nBackend
     from .tools.registry import tools_for
-    from .kb.prompting import CitationStripper, build_kb_instructions, cited_sources, is_dont_know, strip_citations
+    from .kb.prompting import CitationStripper, cited_sources, is_dont_know, strip_citations
     from .kb.retriever import Retriever, build_search_query
     from .embeddings import detect_intents_hybrid
     from .analytics import (
@@ -114,15 +111,12 @@ except ImportError:
         close_http_client
     )
     from intents import trigger_intent_webhook
-    from agent import run_turn
     from graph import ChatContext, run_chat_turn
-    from handoff import (
-        VOICE_ASK_REPLY, VOICE_SECOND_MISS, after_reply, before_voice_reply, for_speech, open_ticket,
-        read_back, voice_turns)
+    from handoff import voice_turns
     from tools.actions import ActionRunner, action_store_from_env
     from tools.backends import DemoBackend, N8nBackend
     from tools.registry import tools_for
-    from kb.prompting import CitationStripper, build_kb_instructions, cited_sources, is_dont_know, strip_citations
+    from kb.prompting import CitationStripper, cited_sources, is_dont_know, strip_citations
     from kb.retriever import Retriever, build_search_query
     from embeddings import detect_intents_hybrid
     from analytics import (
@@ -728,16 +722,6 @@ class _VoiceReply:
         await self._send("", complete=True)
 
 
-async def _speak_handoff(reply: _VoiceReply, runner, customer_id: str, handoff, caller_words: list[str]):
-    if handoff.action == "open_ticket":
-        text, _ = await open_ticket(runner, customer_id, handoff, words=caller_words)
-        await reply.say(text, spoken=for_speech(text))
-    elif handoff.action == "read_back":
-        await reply.say(read_back(handoff.contact))
-    else:
-        await reply.say(VOICE_ASK_REPLY)
-
-
 class _FillerBackend:
     """
     Speaks the filler just before a tool really runs. A proposal never reaches the backend,
@@ -993,45 +977,23 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                 logger.info(f"Generating response for {customer_id} ({len(prompt)} characters)")
 
                 try:
-                    # Build messages: system + before the call + this call + what was just said
-                    system_prompt = get_system_prompt(voice=True)
-                    out = ws
+                    search = KB_ENABLED and last_user_msg
+                    # Never speak "[1]", even if the LLM writes it
+                    out = _CitationStrippingWS(ws) if search else ws
                     tools = _offered_tools() if last_user_msg else []
-                    can_escalate = _can_escalate(tools)
-                    history = earlier + heard
-                    customer_saved = [m["content"] for m in history if m["role"] == "user"]
-                    handoff = before_voice_reply(heard, said, customer_saved) if can_escalate else None
-                    if KB_ENABLED and last_user_msg and not handoff:
-                        passages = await _retrieve_passages(said, history)
-                        system_prompt += "\n\n" + build_kb_instructions(
-                            passages, voice=True, tools_available=bool(tools), can_escalate=can_escalate)
-                        out = _CitationStrippingWS(ws)  # never speak "[1]", even if the LLM writes it
-                    messages = [{"role": "system", "content": system_prompt}]
-                    messages.extend(history)
-                    if prompt:
-                        messages.append({"role": "user", "content": prompt})
-
-                    if tools:
-                        reply = _VoiceReply(out, response_id)
-                        runner = _tool_runner(_FillerBackend(_get_tool_backend(), reply), tools,
-                                              turn_id=_voice_turn_id(call_id, transcript))
-                        if handoff:
-                            caller_words = [m["content"] for m in heard if m["role"] == "user"]
-                            await _speak_handoff(reply, runner, customer_id, handoff, caller_words + [said])
-                        else:
-                            await run_turn(messages, tools, reply.complete, runner,
-                                           customer_id=customer_id, domain=DOMAIN)
-                            if can_escalate and after_reply(heard, reply.text):
-                                await reply.say(VOICE_SECOND_MISS)
+                    reply = _VoiceReply(out, response_id)
+                    runner = _tool_runner(_FillerBackend(_get_tool_backend(), reply), tools,
+                                          turn_id=_voice_turn_id(call_id, transcript)) if tools else None
+                    turn = await run_chat_turn(heard, prompt, ChatContext(
+                        customer_id=customer_id, domain=DOMAIN, system_prompt=get_system_prompt(voice=True),
+                        tools=tools, can_escalate=_can_escalate(tools), runner=runner,
+                        complete=reply.complete,
+                        plain=lambda messages: generate_response_streaming(messages, out, response_id),
+                        retrieve=_retrieve_passages if search else None, voice=reply), earlier=earlier)
+                    if tools:  # without tools, generate_response_streaming has already finished it
                         await reply.finish()
-                        response = reply.text
-                    else:
-                        response = await generate_response_streaming(
-                            messages,
-                            out,
-                            response_id
-                        )
-                    if out is not ws:
+                    response = turn["response"]
+                    if search:
                         response = strip_citations(response)  # save what was actually spoken
 
                     # Calculate response time

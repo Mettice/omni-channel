@@ -1,8 +1,8 @@
 """
-One chat turn as a LangGraph graph (design 6, step 2).
+One turn, chat or call, as a LangGraph graph (design 6, steps 2 and 3).
 
 Each test sends one message through the real graph with fake functions, and
-checks which nodes ran. The HTTP side is covered by test_agent.py.
+checks which nodes ran. The HTTP side is covered by test_agent.py, the call side by test_voice_tools.py.
 
 Run: python -m unittest discover -s tests
 """
@@ -16,7 +16,7 @@ for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "
     os.environ[_k] = ""
 
 from retell.graph import CHAT_GRAPH, ChatContext, ChatState, run_chat_turn  # noqa: E402
-from retell.handoff import ASK_REPLY, SECOND_MISS_REPLY  # noqa: E402
+from retell.handoff import ASK_REPLY, SECOND_MISS_REPLY, VOICE_ASK_REPLY, VOICE_SECOND_MISS  # noqa: E402
 from retell.kb.prompting import DONT_KNOW_OFFER  # noqa: E402
 from retell.kb.retriever import Passage  # noqa: E402
 from retell.tools.actions import ActionRunner, MemoryActionStore  # noqa: E402
@@ -30,7 +30,22 @@ ASKED = [{"role": "user", "content": "I want a manager"}, {"role": "assistant", 
 NORMAL = ["route", "retrieve", "agent", "check_reply"]
 
 
-class ChatGraphTest(unittest.IsolatedAsyncioTestCase):
+class FakeVoice:
+    """Stands in for server._VoiceReply: remembers what was spoken."""
+
+    def __init__(self, answer):
+        self.answer, self.text, self.spoken = answer, "", []
+
+    async def complete(self, messages, tools, choice):
+        await self.say(self.answer)
+        return {"role": "assistant", "content": self.answer}
+
+    async def say(self, text, spoken=""):
+        self.text = f"{self.text} {text}".strip()
+        self.spoken.append(spoken or text)
+
+
+class GraphTest(unittest.IsolatedAsyncioTestCase):
     def context(self, answer="Three weeks [1].", **changes):
         self.prompts, self.searches = [], []
 
@@ -52,17 +67,19 @@ class ChatGraphTest(unittest.IsolatedAsyncioTestCase):
                       can_escalate=True, runner=runner, complete=complete, plain=plain, retrieve=retrieve)
         return ChatContext(**{**values, **changes})
 
-    async def send(self, message, history=(), **changes):
+    async def send(self, message, history=(), earlier=(), **changes):
         """Returns (nodes that ran, final state)."""
         ctx = self.context(**changes)
         ran, state = [], {}
-        async for step in CHAT_GRAPH.astream({"history": list(history), "message": message},
+        async for step in CHAT_GRAPH.astream({"history": list(history), "message": message, "earlier": list(earlier)},
                                              context=ctx, stream_mode="updates"):
             for node, update in step.items():
                 ran.append(node)
                 state.update(update or {})
         return ran, state
 
+
+class ChatGraphTest(GraphTest):
     async def test_a_question_is_searched_then_answered(self):
         ran, state = await self.send("How long to Lagos?", history=MISSED)
         self.assertEqual(ran, NORMAL)
@@ -112,7 +129,69 @@ class ChatGraphTest(unittest.IsolatedAsyncioTestCase):
 
     def test_identity_is_not_part_of_the_state(self):
         self.assertEqual(set(ChatState.__annotations__),
-                         {"history", "message", "handoff", "passages", "response", "tools_used"})
+                         {"earlier", "history", "message", "handoff", "passages", "response", "tools_used"})
+
+
+class VoiceGraphTest(GraphTest):
+    """A call takes the same route; the nodes speak, with the voice rules and wording."""
+
+    async def call(self, message, history=(), earlier=(), answer="About three weeks.", **changes):
+        voice = FakeVoice(answer)
+        ran, state = await self.send(message, history, earlier, voice=voice, complete=voice.complete, **changes)
+        return ran, state, voice.spoken
+
+    async def test_a_question_is_searched_then_spoken(self):
+        ran, state, spoken = await self.call("How long to Lagos?")
+        self.assertEqual((ran, spoken), (NORMAL, ["About three weeks."]))
+        self.assertEqual(state["response"], "About three weeks.")
+
+    async def test_the_model_gets_earlier_messages_then_this_call(self):
+        seen = []
+
+        async def plain(messages):
+            seen.extend(messages)
+            return "ok"
+
+        earlier = [{"role": "user", "content": "I'm Ana"}]
+        await self.call("and now?", MISSED, earlier, plain=plain, tools=[], can_escalate=False)
+        self.assertEqual(seen[1:], earlier + MISSED + [{"role": "user", "content": "and now?"}])
+        self.assertIn("according to our", seen[0]["content"])  # the spoken version of the rules
+
+    async def test_asking_for_a_person_asks_for_a_phone_number(self):
+        ran, state, spoken = await self.call("I want a manager")
+        self.assertEqual((ran, spoken), (["route", "handoff"], [VOICE_ASK_REPLY]))
+        self.assertEqual((state["response"], self.searches), (VOICE_ASK_REPLY, []))
+
+    async def test_a_number_is_read_back_then_a_yes_opens_the_ticket(self):
+        t = [{"role": "user", "content": "I want a manager"}, {"role": "assistant", "content": VOICE_ASK_REPLY}]
+        _, state, [back] = await self.call("699 123 456", t)
+        self.assertIn("6 9 9, 1 2 3, 4 5 6", back)
+        self.assertEqual(state["tools_used"], [])
+        t += [{"role": "user", "content": "699 123 456"}, {"role": "assistant", "content": back}]
+        runner = ActionRunner(DemoBackend(), MemoryActionStore(), TOOLS, turn_id="t1")
+        _, state, [done] = await self.call("yes", t, runner=runner)
+        self.assertRegex(done, r"T(, [0-9A-F]){6}")                 # spelled out when spoken
+        self.assertRegex(state["response"], r"T-[0-9A-F]{6}")       # saved the normal way
+        self.assertEqual(state["tools_used"], [{"name": "escalate_to_human", "ok": True}])
+
+    async def test_second_miss_is_added_because_the_first_part_was_already_spoken(self):
+        ran, state, spoken = await self.call("a visit?", MISSED, answer=DONT_KNOW_OFFER)
+        self.assertEqual((ran, spoken), (NORMAL, [DONT_KNOW_OFFER, VOICE_SECOND_MISS]))
+        self.assertEqual(state["response"], f"{DONT_KNOW_OFFER} {VOICE_SECOND_MISS}")
+
+    async def test_a_miss_before_the_call_is_not_the_first_of_two(self):
+        _, _, spoken = await self.call("a visit?", earlier=MISSED, answer=DONT_KNOW_OFFER)
+        self.assertEqual(spoken, [DONT_KNOW_OFFER])
+
+    async def test_nothing_new_said_adds_no_empty_message(self):
+        seen = []
+
+        async def plain(messages):
+            seen.extend(messages)
+            return "ok"
+
+        await self.call("", MISSED, plain=plain, tools=[], can_escalate=False)
+        self.assertEqual(seen[1:], MISSED)
 
 
 if __name__ == "__main__":
