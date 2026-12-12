@@ -7,14 +7,14 @@ from supabase import create_client, Client
 try:
     from .config import (
         SUPABASE_URL,
-        SUPABASE_KEY,
+        SUPABASE_SERVICE_ROLE_KEY,
         HISTORY_LIMIT,
         logger
     )
 except ImportError:
     from config import (
         SUPABASE_URL,
-        SUPABASE_KEY,
+        SUPABASE_SERVICE_ROLE_KEY,
         HISTORY_LIMIT,
         logger
     )
@@ -26,9 +26,9 @@ _supabase: Optional[Client] = None
 def get_supabase() -> Optional[Client]:
     """Get or create Supabase client instance."""
     global _supabase
-    if _supabase is None and SUPABASE_URL and SUPABASE_KEY:
+    if _supabase is None and SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY:
         try:
-            _supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+            _supabase = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
         except Exception as e:
             logger.error(f"Failed to create Supabase client: {e}")
     return _supabase

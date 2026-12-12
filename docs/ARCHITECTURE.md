@@ -261,7 +261,7 @@ The graph decides what runs next. It is not the safety guard: a customer's confi
 
 ## 4. Data model
 
-There is no row-level security (RLS), no foreign keys and no retention policy in either migration.
+Migration 006 closes every table to browsers: row-level security is on with no policies, and only the server's secret key has access. So nothing in the database stops the server itself from mixing up two customers; that depends on every query filtering by customer ID. There are no foreign keys and no retention policy.
 
 ### `migrations/001_initial_schema.sql`
 

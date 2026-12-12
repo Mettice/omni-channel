@@ -62,7 +62,11 @@ if _ENV_PATH:
 # === API Configuration ===
 RETELL_AGENT_ID = os.environ.get("RETELL_AGENT_ID", "agent_f604bb54a90edd0d700a3b40ca")
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "")
-SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "")
+# The secret key. Every table is closed to the public one (migration 006).
+SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+if SUPABASE_URL and not SUPABASE_SERVICE_ROLE_KEY:
+    logger.error("SUPABASE_URL is set but SUPABASE_SERVICE_ROLE_KEY is not: "
+                 "history, call mappings and analytics are off")
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 RETELL_API_KEY = os.environ.get("RETELL_API_KEY", "")
 N8N_WEBHOOK_BASE = os.environ.get("N8N_WEBHOOK_BASE", "")

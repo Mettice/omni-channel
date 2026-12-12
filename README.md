@@ -72,6 +72,7 @@ Run these in the Supabase SQL editor:
 3. [`migrations/003_knowledge_base.sql`](migrations/003_knowledge_base.sql) — pgvector knowledge base (`kb_chunks`, search function)
 4. [`migrations/004_tool_actions.sql`](migrations/004_tool_actions.sql) — actions the bot takes through tools: pending confirmations, duplicate protection, audit log
 5. [`migrations/005_supabase_tools.sql`](migrations/005_supabase_tools.sql) — only for `TOOL_BACKEND=supabase`: shipments, products, and the team's list of quotes and tickets. For the demo rows, then run [`seed_demo_fmcg.sql`](migrations/seed_demo_fmcg.sql)
+6. [`migrations/006_server_only_access.sql`](migrations/006_server_only_access.sql) — **required**: closes every table to the public key and lets the server in. Run it after 001 to 004
 
 Then load the knowledge base (re-run after editing `docs/kb/`; only changed sections are re-embedded):
 
@@ -88,8 +89,7 @@ python scripts/ingest_kb.py --domain fmcg
 | Variable | Required | Purpose |
 |---|---|---|
 | `OPENAI_API_KEY` | yes | Replies (gpt-4o) and semantic intents (text-embedding-3-small) |
-| `SUPABASE_URL`, `SUPABASE_KEY` | yes | History, call mappings, analytics. Without them the bot runs with no memory. |
-| `SUPABASE_SERVICE_ROLE_KEY` | for the knowledge base | Server-only key that bypasses RLS; `kb_chunks` has RLS on with no policies. **Never put it in a frontend** |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | yes | History, call mappings, analytics, knowledge base, tools. Without them the bot runs with no memory. Use the **secret** key (`sb_secret_...`): it bypasses RLS, and every table is closed to the public key. **Never put it in a frontend** |
 | `KB_EMBEDDER` | no | `local` (default, free, needs `requirements-dev.txt`) or `openai` |
 | `KB_ENABLED` | no | `1` turns on grounded answers: `/chat` adds numbered sources to the prompt and returns `sources` and `grounded` |
 | `TOOLS_ENABLED` | no | `1` lets the LLM call tools on **invented demo data**: shipment tracking, plus quote requests (asks the customer first) and escalation when `SUPABASE_SERVICE_ROLE_KEY` is set and migration 004 has run. Works in chat (`/chat` returns `tools_used`) and in voice calls |

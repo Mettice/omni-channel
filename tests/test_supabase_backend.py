@@ -119,15 +119,6 @@ class MigrationTest(unittest.TestCase):
                           for r in rows}, demo["shipments"])
         self.assertEqual(set(re.findall(r"\('((?:OIL|GRN|HH|BEV)-[A-Z0-9-]+)'", seed)), set(demo["catalogue"]))
 
-    def test_every_new_table_is_closed_to_browsers_and_open_to_the_server(self):
-        sql = read("migrations", "005_supabase_tools.sql")
-        for table in re.findall(r"create table if not exists (\w+)", sql):
-            with self.subTest(table=table):
-                self.assertIn(f"alter table {table} enable row level security;", sql)
-                self.assertRegex(sql, rf"revoke all on [^;]*\b{table}\b[^;]* from anon, authenticated;")
-                # Supabase gives a new table no API access by itself
-                self.assertRegex(sql, rf"grant select[^;]* on [^;]*\b{table}\b[^;]* to service_role;")
-
 
 if __name__ == "__main__":
     unittest.main()

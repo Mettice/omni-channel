@@ -7,7 +7,7 @@
 --                  (tool_actions is the audit log of what the bot did; nobody edits that.)
 --
 -- Server-only: RLS on with no policies, and only the service-role key gets access.
--- The grants are needed: since 2026-10-30 Supabase gives new tables no API access by itself.
+-- The grants are needed where Supabase gives new tables no API access by itself (see 006).
 
 create table if not exists shipments (
   reference   text primary key,               -- 'SHP-48213'
