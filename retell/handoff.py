@@ -7,6 +7,8 @@ can be tested and can't be talked out of it:
 - before_reply: the customer asks for a person -> ask once for an email or phone
   number, then open a ticket. The LLM is not called.
 - after_reply:  the bot couldn't answer twice in a row -> ask for a contact.
+- before_voice_reply: the same for calls. It asks for a phone number, because emails are
+  hard to hear, and reads it back, because digits are easy to mishear.
 - open_ticket:  runs escalate_to_human and tells the customer what really happened.
 
 Where the customer is in this is read from the recent messages: no extra state.
@@ -29,6 +31,9 @@ except ImportError:  # flat import mode (python retell/server.py)
 ASK_CONTACT = "What's the best email or phone number to reach you?"
 ASK_REPLY = f"Of course. {ASK_CONTACT}"
 SECOND_MISS_REPLY = f"I don't know that one either. Let me get a person to help. {ASK_CONTACT}"
+VOICE_ASK = "what's the best phone number to reach you?"
+VOICE_ASK_REPLY = f"Sure, {VOICE_ASK}"
+VOICE_SECOND_MISS = f"If so, {VOICE_ASK}"  # said right after the offer, which was already streamed
 COOLDOWN = timedelta(hours=2)  # one ticket per customer in this time
 
 # Asking for a person, not merely complaining: the knowledge base explains how to file a complaint
@@ -76,7 +81,7 @@ def contact_error(contact: str, customer_words: Optional[list[str]]) -> Optional
 
 
 class Handoff(NamedTuple):
-    action: str        # "ask_contact" or "open_ticket"
+    action: str        # "ask_contact", "open_ticket", or "read_back" (voice only)
     reason: str        # a reason escalate_to_human accepts
     contact: str = ""
 
@@ -118,14 +123,122 @@ def after_reply(history: list[dict], reply: str) -> Optional[Handoff]:
     agent = _said(history, "assistant")
     if not is_dont_know(reply) or not agent or not is_dont_know(agent[-1]):
         return None
-    if any(ASK_CONTACT in text for text in agent):
+    if any(ASK_CONTACT in text or _VOICE_ASKED.search(text) for text in agent):
         return None  # already asked, and they chose to carry on
     return Handoff("ask_contact", "cannot_answer")
 
 
-async def open_ticket(runner, customer_id: str, handoff: Handoff) -> tuple[str, bool]:
-    """Escalate through the ActionRunner. Returns (what to tell the customer, whether a ticket exists)."""
-    words = [w for w in runner.customer_words or [] if w]
+# --- Voice ---
+
+# Matched loosely: a transcript can change punctuation, or stop where the caller interrupted
+_VOICE_ASKED = re.compile(r"best phone number", re.IGNORECASE)
+_RIGHT = re.compile(r"\W*(?:yes|yeah|yep|correct|right|that's (?:right|correct|it)|that is (?:right|correct))\b", re.IGNORECASE)
+_WRONG = re.compile(r"\W*(?:no|nope|wrong|not (?:right|quite|correct)|that's (?:wrong|not))\b", re.IGNORECASE)
+_DIGIT_WORDS = {w: str(i) for i, w in enumerate("zero one two three four five six seven eight nine".split())} | {"oh": "0"}
+_ONE_DIGIT = rf"(\d|{'|'.join(_DIGIT_WORDS)})\b"
+
+
+def voice_turns(transcript: list[dict]) -> tuple[list[dict], str]:
+    """
+    Retell transcript -> (history, what the caller has said since the agent last spoke).
+    The transcript is used, not our saved history, because Retell can discard a reply:
+    a question the caller never heard must not count as asked.
+    """
+    turns: list[dict] = []
+    for utterance in transcript:
+        role = "user" if utterance.get("role") == "user" else "assistant"
+        text = (utterance.get("content") or "").replace("\u2019", "'").strip()
+        if turns and turns[-1]["role"] == role:
+            turns[-1]["content"] = f"{turns[-1]['content']} {text}".strip()
+        else:
+            turns.append({"role": role, "content": text})
+    if turns and turns[-1]["role"] == "user":
+        return turns[:-1], turns[-1]["content"]
+    return turns, ""
+
+
+def _spoken_digits(text: str) -> str:
+    """"double six, oh nine" -> "66  0 9". Speech-to-text may write digits or words."""
+    text = text.lower().replace(",", " ").replace("plus ", "+")
+    for word, times in (("double", 2), ("triple", 3)):
+        text = re.sub(rf"\b{word} {_ONE_DIGIT}", lambda m: " ".join([m[1]] * times), text)
+    text = re.sub(rf"\b{_ONE_DIGIT}", lambda m: _DIGIT_WORDS.get(m[1], m[1]), text)
+    return re.sub(r"\s+", " ", text)
+
+
+def spoken_number(text: str) -> str:
+    """The phone number in what was said, as digits (with + if given), or ""."""
+    match = _PHONE_IN_TEXT.search(_spoken_digits(text))
+    if not match or _DATE.fullmatch(match.group().strip()):
+        return ""
+    return ("+" if match.group().startswith("+") else "") + _digits(match.group())
+
+
+def read_back(number: str) -> str:
+    digits = _digits(number)
+    groups = [" ".join(digits[i:i + 3]) for i in range(0, len(digits), 3)]
+    return f"I have {', '.join(groups)}. Is that right?"
+
+
+def before_voice_reply(history: list[dict], message: str, known_words: list[str] = ()) -> Optional[Handoff]:
+    """before_reply for a call. known_words: the customer's saved messages, for an email typed in chat."""
+    if not message:
+        return None
+    agent, caller = _said(history, "assistant"), _said(history, "user")
+    last = agent[-1] if agent else ""
+    asks = [text for text in agent if _VOICE_ASKED.search(text)]
+    reason = "cannot_answer" if asks and is_dont_know(asks[-1]) else "customer_request"
+    asked_enough = len(asks) >= 2
+    number = spoken_number(message)
+
+    given = spoken_number(caller[-1]) if caller else ""
+    if asks and given:  # the caller gave a number, and then the agent said `last`
+        heard_it_all = _digits(given) in _digits(_spoken_digits(last))
+        if (heard_it_all or read_back(given).startswith(last)) and number in ("", given):
+            if _WRONG.match(message):
+                return Handoff("open_ticket", reason) if asked_enough else Handoff("ask_contact", reason)
+            if _RIGHT.match(message) or number:
+                return Handoff("open_ticket" if heard_it_all else "read_back", reason, given)
+        elif heard_it_all and number:
+            return Handoff("read_back", reason, number)
+    if _VOICE_ASKED.search(last):
+        if number:
+            return Handoff("read_back", reason, number)
+        if _YES.fullmatch(message):  # "yes" to the offer, but no number yet
+            return Handoff("open_ticket", reason) if asked_enough else Handoff("ask_contact", reason)
+    if not _PERSON.search(message) and not ("connect you to a person" in last and _YES.fullmatch(message)):
+        return None
+    if number:
+        return Handoff("read_back", "customer_request", number)
+    emails = [e for e in map(_find_email, known_words) if e]
+    if emails or asks:
+        return Handoff("open_ticket", "customer_request", emails[-1] if emails else "")
+    return Handoff("ask_contact", "customer_request")
+
+
+def for_speech(text: str) -> str:
+    """Spell out ticket references: "T-3F9A21" -> "T, 3, F, 9, A, 2, 1"."""
+    return re.sub(r"\bT-([0-9A-F]{6})\b", lambda m: "T, " + ", ".join(m[1]), text)
+
+
+def _only_contact_talk(text: str) -> bool:
+    """True for "it's 699 123 456", "yes please", "no, that's wrong": no use in a ticket summary."""
+    rest = _EMAIL.sub(" ", _spoken_digits(text))
+    rest, numbers = _PHONE_IN_TEXT.subn(" ", rest)
+    words = len(re.findall(r"[a-z']+", rest))
+    if numbers or _EMAIL.search(text):
+        return words <= 3
+    return bool(_YES.fullmatch(text)) or (words <= 3 and bool(_RIGHT.match(text) or _WRONG.match(text)))
+
+
+async def open_ticket(runner, customer_id: str, handoff: Handoff,
+                      words: Optional[list[str]] = None) -> tuple[str, bool]:
+    """
+    Escalate through the ActionRunner. Returns (what to tell the customer, whether a ticket exists).
+    words: the customer's messages for the summary; by default the ones the runner checks contacts against.
+    """
+    words = [w for w in words or runner.customer_words or [] if w]
+    words = [w for w in words if not _only_contact_talk(w)] or words
     args = {"reason": handoff.reason, "contact": handoff.contact,
             "summary": "Last messages: " + " / ".join(w[:150] for w in words[-3:])}
     try:

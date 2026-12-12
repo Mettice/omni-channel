@@ -30,6 +30,7 @@ for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "
 from aiohttp.test_utils import make_mocked_request  # noqa: E402
 
 from retell import llm, server  # noqa: E402
+from retell.kb.prompting import DONT_KNOW_OFFER  # noqa: E402
 from retell.tools.actions import MemoryActionStore  # noqa: E402
 from retell.tools.backends import DemoBackend  # noqa: E402
 
@@ -202,6 +203,44 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
             await self.call([("user", "my email is ana@example.com")])
         self.assertNotIn("ana@example.com", "\n".join(logs.output))
         self.assertNotIn("699 123 456", "\n".join(logs.output))
+
+    async def test_caller_is_handed_to_a_person_without_the_model(self):
+        t = [("user", "I want to speak to a manager")]
+        [ask] = await self.call(t)
+        self.assertIn("phone number", ask)
+        t += [("agent", ask), ("user", "699 123 456")]
+        [back] = await self.call(t)
+        self.assertIn("6 9 9, 1 2 3, 4 5 6", back)
+        self.assertEqual(self.backend.calls, [])
+        t += [("agent", back), ("user", "yes")]
+        [done, repeat] = await self.call(t, t)  # Retell asks twice for the same speech
+        self.assertTrue(done.startswith(server.VOICE_FILLER))
+        self.assertRegex(done, r"reference is T, [0-9A-F](?:, [0-9A-F]){5}\.")  # spelled out for speech
+        self.assertIn("already", repeat)
+        self.assertEqual(self.requests, [])
+        self.assertEqual([c[0] for c in self.backend.calls], ["escalate_to_human"])
+        row = next(iter(self.store.rows.values()))
+        self.assertEqual(row["args"]["contact"], "699123456")
+        self.assertIn("I want to speak to a manager", row["args"]["summary"])
+        self.assertRegex(self.rows[-1][1], r"T-[0-9A-F]{6}")  # saved the normal way, for chat
+
+    async def test_second_miss_that_the_caller_heard_asks_for_a_number(self):
+        async def passages(*a):
+            return []
+
+        with mock.patch.object(server, "KB_ENABLED", True), mock.patch.object(server, "_retrieve_passages", passages):
+            self.script = [says(DONT_KNOW_OFFER)] * 3
+            first = [("user", "can I tour the warehouse")]
+            # Two replies to the same speech: the first was discarded, so this is still the first miss
+            one, two = await self.call(first, first + [("user", "or visit")])
+            self.assertEqual([one, two], [DONT_KNOW_OFFER, DONT_KNOW_OFFER])
+            [heard] = await self.call(first + [("agent", DONT_KNOW_OFFER), ("user", "is there any way to visit")])
+        self.assertEqual(heard, f"{DONT_KNOW_OFFER} If so, what's the best phone number to reach you?")
+        self.assertEqual(self.backend.calls, [])
+
+    async def test_without_write_tools_the_model_answers(self):
+        self.store, self.script = None, [says("Please email us.")]
+        self.assertEqual(await self.call([("user", "I want a manager")]), ["Please email us."])
 
     async def test_citations_are_still_stripped(self):
         async def passages(*a):

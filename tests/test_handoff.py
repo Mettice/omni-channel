@@ -1,5 +1,5 @@
 """
-Handing off to a person (design 5, steps 1 and 2).
+Handing off to a person (design 5).
 
 - The bot only offers a person when it can really create a ticket.
 - A ticket carries a way to reach the customer, taken from the customer's own
@@ -22,7 +22,8 @@ for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "
     os.environ[_k] = ""
 
 from retell.handoff import (  # noqa: E402
-    ASK_REPLY, SECOND_MISS_REPLY, Handoff, after_reply, before_reply, contact_error, open_ticket)
+    ASK_REPLY, SECOND_MISS_REPLY, VOICE_ASK_REPLY, VOICE_SECOND_MISS, Handoff, after_reply, before_reply, before_voice_reply, contact_error,
+    open_ticket, read_back, spoken_number, voice_turns)
 from retell.kb.prompting import DONT_KNOW, DONT_KNOW_OFFER, build_kb_instructions, is_dont_know  # noqa: E402
 from retell.kb.retriever import Passage  # noqa: E402
 from retell.tools.actions import ActionRunner, MemoryActionStore  # noqa: E402
@@ -188,6 +189,14 @@ class OpenTicketTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Pallet broke", args["summary"])
         self.assertNotIn("old", args["summary"])  # the last few messages, not the whole history
 
+    async def test_summary_is_about_the_problem_not_the_phone_number(self):
+        await self.open("", ["My pallet arrived wet", "can I visit", "six nine nine, one two three, four five six",
+                             "no, it's 669 123 456", "yeah that's right", "ana@example.com", "yes please", "No refund yet, why?"])
+        self.assertEqual(self.backend.calls[0][1]["summary"],
+                         "Last messages: My pallet arrived wet / can I visit / No refund yet, why?")
+        await self.open("ana@example.com", ["699 123 456"])  # nothing else was said: better than nothing
+        self.assertIn("699 123 456", self.backend.calls[1][1]["summary"])
+
     async def test_long_messages_fit_the_summary_limit(self):
         await self.open("", ["x" * 1900, "y" * 1900])
         parse_tool_call("escalate_to_human", json.dumps(self.backend.calls[0][1]), "fmcg")
@@ -225,6 +234,72 @@ class OpenTicketTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("couldn't reach our team", reply)
         self.store.find_recent_done = None  # database broken
         self.assertIn("couldn't reach our team", (await self.open())[0])
+
+
+def said(*turns):
+    """"u: hello", "a: hi" -> a Retell transcript."""
+    return [{"role": {"u": "user", "a": "agent"}[t[0]], "content": t[3:]} for t in turns]
+
+
+class VoiceRuleTest(unittest.TestCase):
+    ASK = "a: " + VOICE_ASK_REPLY
+
+    def rule(self, *turns, known=()):
+        return before_voice_reply(*voice_turns(said(*turns)), known_words=known)
+
+    def test_split_speech_is_joined(self):
+        history, message = voice_turns(said("a: hello", "u: I want", "u: a manager"))
+        self.assertEqual((history, message), ([bot("hello")], "I want a manager"))
+        self.assertEqual(voice_turns(said("u: hi", "a: hello"))[1], "")  # the caller said nothing new
+
+    def test_number_formats(self):
+        for text, number in (("it's 699 123 456", "699123456"), ("six nine nine, one two three, four five six", "699123456"),
+                             ("plus 237 double six nine 123 456", "+237669123456"), ("6, 9, 9, 1, 2, 3, oh, 5, 6.", "699123056"),
+                             ("my order is SHP-48213", ""), ("200 cartons", ""), ("one question", "")):
+            with self.subTest(text=text):
+                self.assertEqual(spoken_number(text), number)
+
+    def test_asks_for_a_number_then_reads_it_back_then_opens_the_ticket(self):
+        self.assertEqual(self.rule("u: I want a manager"), Handoff("ask_contact", "customer_request"))
+        step = self.rule("u: I want a manager", self.ASK, "u: 699 123 456")
+        self.assertEqual(step, Handoff("read_back", "customer_request", "699123456"))
+        self.assertEqual(read_back("699123456"), "I have 6 9 9, 1 2 3, 4 5 6. Is that right?")
+        heard = ("u: I want a manager", self.ASK, "u: 699 123 456", "a: " + read_back("699123456"))
+        for yes in ("u: yes", "u: Yeah, that's right.", "u: correct"):
+            self.assertEqual(self.rule(*heard, yes), Handoff("open_ticket", "customer_request", "699123456"))
+
+    def test_a_wrong_number_is_corrected(self):
+        heard = ("u: a manager", self.ASK, "u: 699 123 456", "a: " + read_back("699123456"))
+        self.assertEqual(self.rule(*heard, "u: no, it's 699 123 457"), Handoff("read_back", "customer_request", "699123457"))
+        self.assertEqual(self.rule(*heard, "u: no").action, "ask_contact")
+        # Wrong twice: send the ticket without a number instead of asking forever
+        again = heard + ("u: no", self.ASK, "u: 699 123 400", "a: " + read_back("699123400"), "u: no, that's wrong")
+        self.assertEqual(self.rule(*again), Handoff("open_ticket", "customer_request", ""))
+
+    def test_yes_before_hearing_the_whole_number_is_not_a_confirmation(self):
+        self.assertEqual(self.rule("u: a manager", self.ASK, "u: 699 123 456", "a: I have 6 9 9,", "u: yes"),
+                         Handoff("read_back", "customer_request", "699123456"))
+
+    def test_other_speech_goes_to_the_model(self):
+        self.assertIsNone(self.rule("u: a manager", self.ASK, "u: actually, do you sell rice?"))
+        self.assertIsNone(self.rule("u: how long is shipping?"))
+        self.assertIsNone(self.rule("u: 699 123 456"))  # nobody asked for a number
+        self.assertIsNone(self.rule("u: a manager", self.ASK))  # the caller hasn't answered yet
+
+    def test_insisting_without_a_number(self):
+        self.assertEqual(self.rule("u: a manager", self.ASK, "u: just get me a human"),
+                         Handoff("open_ticket", "customer_request", ""))
+
+    def test_email_typed_in_chat_is_used(self):
+        self.assertEqual(self.rule("u: I want a manager", known=["hi", "I'm ana@example.com"]),
+                         Handoff("open_ticket", "customer_request", "ana@example.com"))
+
+    def test_yes_to_the_offer(self):
+        self.assertEqual(self.rule("u: a tour?", "a: " + DONT_KNOW_OFFER, "u: yes please").action, "ask_contact")
+        # After a second miss the offer and the question come together: "yes" still needs a number
+        both = f"a: {DONT_KNOW_OFFER} {VOICE_SECOND_MISS}"
+        self.assertEqual(self.rule("u: a tour?", both, "u: yes").action, "ask_contact")
+        self.assertEqual(self.rule("u: a tour?", both, "u: 699 123 456"), Handoff("read_back", "cannot_answer", "699123456"))
 
 
 if __name__ == "__main__":

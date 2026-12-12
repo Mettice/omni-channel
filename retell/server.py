@@ -56,7 +56,9 @@ try:
     )
     from .intents import trigger_intent_webhook
     from .agent import run_turn
-    from .handoff import ASK_REPLY, SECOND_MISS_REPLY, after_reply, before_reply, open_ticket
+    from .handoff import (
+        ASK_REPLY, SECOND_MISS_REPLY, VOICE_ASK_REPLY, VOICE_SECOND_MISS, after_reply, before_reply,
+        before_voice_reply, for_speech, open_ticket, read_back, voice_turns)
     from .tools.actions import ActionRunner, action_store_from_env
     from .tools.backends import DemoBackend, N8nBackend
     from .tools.registry import tools_for
@@ -112,7 +114,9 @@ except ImportError:
     )
     from intents import trigger_intent_webhook
     from agent import run_turn
-    from handoff import ASK_REPLY, SECOND_MISS_REPLY, after_reply, before_reply, open_ticket
+    from handoff import (
+        ASK_REPLY, SECOND_MISS_REPLY, VOICE_ASK_REPLY, VOICE_SECOND_MISS, after_reply, before_reply,
+        before_voice_reply, for_speech, open_ticket, read_back, voice_turns)
     from tools.actions import ActionRunner, action_store_from_env
     from tools.backends import DemoBackend, N8nBackend
     from tools.registry import tools_for
@@ -722,6 +726,13 @@ class _VoiceReply:
         self.text += text
         await self._send(text)
 
+    async def say(self, text: str, spoken: str = ""):
+        """Our own sentence. `spoken` is said instead of `text` when they should differ; `text` is saved."""
+        self._needs_space = self._spoke
+        saved = self.text + (" " if self.text else "") + text
+        await self._on_text(spoken or text)
+        self.text = saved
+
     async def complete(self, messages, tools=None, tool_choice="auto") -> dict:
         self._needs_space = self._spoke  # separate this round's text from what was said before
         return await stream_completion(messages, on_text=self._on_text, tools=tools, tool_choice=tool_choice)
@@ -734,6 +745,16 @@ class _VoiceReply:
 
     async def finish(self):
         await self._send("", complete=True)
+
+
+async def _speak_handoff(reply: _VoiceReply, runner, customer_id: str, handoff, caller_words: list[str]):
+    if handoff.action == "open_ticket":
+        text, _ = await open_ticket(runner, customer_id, handoff, words=caller_words)
+        await reply.say(text, spoken=for_speech(text))
+    elif handoff.action == "read_back":
+        await reply.say(read_back(handoff.contact))
+    else:
+        await reply.say(VOICE_ASK_REPLY)
 
 
 class _FillerBackend:
@@ -989,10 +1010,16 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                     system_prompt = get_system_prompt()
                     out = ws
                     tools = _offered_tools() if last_user_msg else []
-                    if KB_ENABLED and last_user_msg:
+                    can_escalate = _can_escalate(tools)
+                    # Design 5: what the caller really heard and said, from the transcript
+                    heard, said = voice_turns(transcript) if can_escalate else ([], "")
+                    said = sanitize_message(said)
+                    customer_saved = [m["content"] for m in history if m["role"] == "user"]
+                    handoff = before_voice_reply(heard, said, customer_saved)
+                    if KB_ENABLED and last_user_msg and not handoff:
                         passages = await _retrieve_passages(last_user_msg, history)
                         system_prompt += "\n\n" + build_kb_instructions(
-                            passages, voice=True, tools_available=bool(tools), can_escalate=_can_escalate(tools))
+                            passages, voice=True, tools_available=bool(tools), can_escalate=can_escalate)
                         out = _CitationStrippingWS(ws)  # never speak "[1]", even if the LLM writes it
                     messages = [{"role": "system", "content": system_prompt}]
                     messages.extend(history)
@@ -1002,8 +1029,14 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                         reply = _VoiceReply(out, response_id)
                         runner = _tool_runner(_FillerBackend(_get_tool_backend(), reply), tools,
                                               turn_id=_voice_turn_id(call_id, transcript))
-                        await run_turn(messages, tools, reply.complete, runner,
-                                       customer_id=customer_id, domain=DOMAIN)
+                        if handoff:
+                            caller_words = [sanitize_message(m["content"]) for m in heard if m["role"] == "user"]
+                            await _speak_handoff(reply, runner, customer_id, handoff, caller_words + [said])
+                        else:
+                            await run_turn(messages, tools, reply.complete, runner,
+                                           customer_id=customer_id, domain=DOMAIN)
+                            if can_escalate and after_reply(heard, reply.text):
+                                await reply.say(VOICE_SECOND_MISS)
                         await reply.finish()
                         response = reply.text
                     else:
