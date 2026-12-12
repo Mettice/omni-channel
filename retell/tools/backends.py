@@ -11,7 +11,10 @@ DemoBackend: invented fixture data (demo_data.json), no network. Honest for a
 portfolio demo, and the tests run offline.
 
 N8nBackend: one n8n webhook per tool (n8n-workflows/).
+
+SupabaseBackend: tables in our own database (design 8, migration 005).
 """
+import asyncio
 import hashlib
 import json
 import os
@@ -52,7 +55,7 @@ class DemoBackend:
     def _track_shipment(self, args: dict, key: str) -> dict:
         shipment = self.shipments.get(args["reference"])
         if shipment is None:
-            return {"error": "No shipment found with that reference. Please check the SHP- number."}
+            return {"error": NOT_FOUND}
         return {"reference": args["reference"], **shipment}
 
     def _request_quote(self, args: dict, key: str) -> dict:
@@ -63,6 +66,11 @@ class DemoBackend:
 
     def _escalate_to_human(self, args: dict, key: str) -> dict:
         return {"status": "escalated", "ticket_ref": _ref("T", key)}
+
+
+NOT_FOUND = "No shipment found with that reference. Please check the SHP- number."
+UNAVAILABLE = ("This service is not available right now. Nothing was sent. "
+               "Tell the customer, and do not guess the answer.")
 
 
 class N8nTool(NamedTuple):
@@ -95,8 +103,7 @@ class N8nBackend:
         spec = N8N_TOOLS.get(tool)
         if spec is None:
             return {"error": f"Tool {tool} is not available"}
-        unavailable = {"error": "This service is not available right now. Nothing was sent. "
-                                "Tell the customer, and do not guess the answer."}
+        unavailable = {"error": UNAVAILABLE}
         if not self._base:
             return unavailable
 
@@ -129,3 +136,41 @@ class N8nBackend:
             return result
         logger.error(f"n8n tool {tool}: unusable reply (HTTP {res.status_code}, {len(res.content)} bytes)")
         return failed
+
+
+DATABASE_TIMEOUT = 5  # seconds. supabase-py's own default is 120, and a caller is waiting
+# Anyone who knows a reference can ask about it: never a name, an address or a price
+SHIPMENT_COLUMNS = "mode,route,status,last_event,eta"
+
+
+class SupabaseBackend:
+    """Tables shipments, products and team_requests, with the server-only service-role key."""
+
+    def __init__(self, url: str = "", service_key: str = "", client=None):
+        self._url, self._key, self._client = url, service_key, client
+
+    def _db(self):
+        if self._client is None:
+            if not self._url or not self._key:
+                raise ValueError("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are not set")
+            from supabase import ClientOptions, create_client
+            self._client = create_client(
+                self._url, self._key, ClientOptions(postgrest_client_timeout=DATABASE_TIMEOUT))
+        return self._client
+
+    async def run(self, tool: str, args: dict, customer_id: str, idempotency_key: str) -> dict:
+        handler = getattr(self, f"_{tool}", None)
+        if handler is None:
+            logger.error(f"Supabase tool {tool}: not built yet")
+            return {"error": UNAVAILABLE}
+        try:
+            return await asyncio.to_thread(handler, args)
+        except Exception as e:
+            # 42501 = the table has no grant, PGRST205 = no such table: migration 005 hasn't run
+            logger.error(f"Supabase tool {tool}: {type(e).__name__} {getattr(e, 'code', '')}")
+            return {"error": UNAVAILABLE}
+
+    def _track_shipment(self, args: dict) -> dict:
+        rows = (self._db().table("shipments").select(SHIPMENT_COLUMNS)
+                .eq("reference", args["reference"]).limit(1).execute().data)
+        return {"reference": args["reference"], **rows[0]} if rows else {"error": NOT_FOUND}

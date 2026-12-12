@@ -6,6 +6,7 @@ Main entry point for the aiohttp server with HTTP and WebSocket endpoints.
 import json
 import asyncio
 import hmac
+import os
 import re
 import sys
 import time
@@ -59,7 +60,7 @@ try:
     from .graph import ChatContext, forget, run_chat_turn
     from .handoff import voice_turns
     from .tools.actions import ActionRunner, action_store_from_env
-    from .tools.backends import DemoBackend, N8nBackend
+    from .tools.backends import DemoBackend, N8nBackend, SupabaseBackend
     from .tools.registry import tools_for
     from .kb.prompting import CitationStripper, cited_sources, is_dont_know, strip_citations
     from .speech import Sentences, finished_part, spoken, turn_size, written
@@ -116,7 +117,7 @@ except ImportError:
     from graph import ChatContext, forget, run_chat_turn
     from handoff import voice_turns
     from tools.actions import ActionRunner, action_store_from_env
-    from tools.backends import DemoBackend, N8nBackend
+    from tools.backends import DemoBackend, N8nBackend, SupabaseBackend
     from tools.registry import tools_for
     from kb.prompting import CitationStripper, cited_sources, is_dont_know, strip_citations
     from speech import Sentences, finished_part, spoken, turn_size, written
@@ -615,7 +616,7 @@ _tool_backend = None
 
 
 def _get_tool_backend():
-    """Demo (invented fixture data) or n8n, chosen by TOOL_BACKEND."""
+    """Demo (invented fixture data), Supabase or n8n, chosen by TOOL_BACKEND."""
     global _tool_backend
     if _tool_backend is None:
         if TOOL_BACKEND == "n8n":
@@ -623,6 +624,9 @@ def _get_tool_backend():
                 # Tools then answer "not available": never fall back to invented data
                 logger.error("TOOL_BACKEND=n8n but N8N_WEBHOOK_BASE is not set")
             _tool_backend = N8nBackend(N8N_WEBHOOK_BASE)
+        elif TOOL_BACKEND == "supabase":
+            _tool_backend = SupabaseBackend(os.environ.get("SUPABASE_URL", ""),
+                                            os.environ.get("SUPABASE_SERVICE_ROLE_KEY", ""))
         else:
             _tool_backend = DemoBackend()
     return _tool_backend

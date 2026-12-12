@@ -280,6 +280,8 @@ There is no row-level security (RLS), no foreign keys and no retention policy in
 | `domain_configs` | Prompt, greeting, colours per domain; seeded with 6 domains | admin `/api/domains` POST/PUT | admin list only. **The bot does not read it**: prompts come from `config.py`. |
 | `analytics_daily_stats` + `aggregate_daily_stats()` | Daily roll-up for fast dashboards | the SQL function, if scheduled with a cron job | nothing in the app |
 
+With `TOOL_BACKEND=supabase`, `track_shipment` reads the `shipments` table (migration 005). It returns only the columns a customer may see, because anyone who knows a reference can ask.
+
 Escalations made through the `escalate_to_human` tool are logged in `tool_actions` (migration 004). The n8n escalation workflow only posts to Slack; it doesn't use the database.
 
 ## 5. Intent detection and n8n webhooks
