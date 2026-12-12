@@ -568,14 +568,17 @@ async def chat(request: web.Request) -> web.StreamResponse:
     passages = None  # None = knowledge base off: old behaviour, no sources in the reply
     if KB_ENABLED:
         passages = await _retrieve_passages(message, history)
-        system_prompt += "\n\n" + build_kb_instructions(passages, tools_available=bool(tools))
+        system_prompt += "\n\n" + build_kb_instructions(
+            passages, tools_available=bool(tools), can_escalate=_can_escalate(tools))
 
     messages = [{"role": "system", "content": system_prompt}] + history + [{"role": "user", "content": message}]
     tools_used = None  # None = tools off: old behaviour
     try:
         if tools:
             # One turn = this chat message: a proposal can only be confirmed by a later one
-            runner = _tool_runner(_get_tool_backend(), tools, turn_id=uuid.uuid4().hex)
+            customer_words = [m["content"] for m in history if m["role"] == "user"] + [message]
+            runner = _tool_runner(_get_tool_backend(), tools, turn_id=uuid.uuid4().hex,
+                                  customer_words=customer_words)
             reply = await run_turn(messages, tools, chat_completion, runner,
                                    customer_id=customer_id, domain=DOMAIN)
             response, tools_used = reply.text, reply.tools_used
@@ -651,9 +654,15 @@ def _offered_tools() -> list:
     return [t for t in tools_for(DOMAIN) if t.kind == "read" or _get_action_store()]
 
 
-def _tool_runner(backend, tools: list, turn_id: str):
+def _can_escalate(tools: list) -> bool:
+    return any(t.name == "escalate_to_human" for t in tools)
+
+
+def _tool_runner(backend, tools: list, turn_id: str, customer_words=None):
     store = _get_action_store()
-    return ActionRunner(backend, store, tools, turn_id=turn_id) if store else backend
+    if not store:
+        return backend
+    return ActionRunner(backend, store, tools, turn_id=turn_id, customer_words=customer_words)
 
 
 # --- Tools in voice calls ---
@@ -958,7 +967,7 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
 
                 prompt = last_user_msg if last_user_msg else "greet the customer warmly"
 
-                logger.info(f"Generating response for {customer_id}: {prompt[:50]}...")
+                logger.info(f"Generating response for {customer_id} ({len(prompt)} characters)")
 
                 try:
                     # Build messages: system + history + current user message
@@ -968,7 +977,7 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                     if KB_ENABLED and last_user_msg:
                         passages = await _retrieve_passages(last_user_msg, history)
                         system_prompt += "\n\n" + build_kb_instructions(
-                            passages, voice=True, tools_available=bool(tools))
+                            passages, voice=True, tools_available=bool(tools), can_escalate=_can_escalate(tools))
                         out = _CitationStrippingWS(ws)  # never speak "[1]", even if the LLM writes it
                     messages = [{"role": "system", "content": system_prompt}]
                     messages.extend(history)
@@ -994,7 +1003,7 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                     # Calculate response time
                     response_time_ms = (time.time() - request_start) * 1000
 
-                    logger.info(f"Streamed response: {response[:100]}...")
+                    logger.info(f"Streamed response ({len(response)} characters)")
                     save_message(customer_id, "agent", response)
                     track_message(customer_id, "agent", "voice", response_time_ms=response_time_ms)
 

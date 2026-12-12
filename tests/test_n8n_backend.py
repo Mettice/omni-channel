@@ -36,7 +36,7 @@ CUSTOMER = "c_" + "A" * 22
 TRACK = ("track_shipment", {"reference": "SHP-48213"})
 QUOTE = ("request_quote", {"items": [{"product_code": "OIL-SF-5L", "quantity": 200}],
                            "destination_country": "Nigeria", "incoterm": "CIF"})
-ESCALATE = ("escalate_to_human", {"reason": "complaint", "summary": "Pallet arrived wet"})
+ESCALATE = ("escalate_to_human", {"reason": "complaint", "summary": "Pallet arrived wet", "contact": ""})
 
 
 class N8nBackendTest(unittest.IsolatedAsyncioTestCase):

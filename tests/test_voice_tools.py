@@ -196,6 +196,13 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.backend.calls, [])
         self.assertEqual(json.loads(self.requests[-1]["messages"][-1]["content"])["status"], "waiting_for_customer")
 
+    async def test_what_is_said_is_not_logged(self):
+        self.script = [says("So that is 699 123 456, correct?")]
+        with self.assertLogs("omni", "DEBUG") as logs:
+            await self.call([("user", "my email is ana@example.com")])
+        self.assertNotIn("ana@example.com", "\n".join(logs.output))
+        self.assertNotIn("699 123 456", "\n".join(logs.output))
+
     async def test_citations_are_still_stripped(self):
         async def passages(*a):
             return []

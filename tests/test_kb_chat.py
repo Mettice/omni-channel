@@ -60,8 +60,8 @@ class PromptingTest(unittest.TestCase):
 
     def test_dont_know_detection_tolerates_quotes_and_case(self):
         self.assertTrue(is_dont_know(DONT_KNOW))
-        self.assertTrue(is_dont_know("I don’t know — let me connect you to a person."))
-        self.assertTrue(is_dont_know("Sorry, i don't know - let me connect you to a person"))
+        self.assertTrue(is_dont_know("I don’t know that one. Our support team can help you with it."))
+        self.assertTrue(is_dont_know("Sorry, i don't know that one"))
         self.assertFalse(is_dont_know("Sea freight takes 3 to 6 weeks [1]."))
 
     def test_strip_citations_for_voice(self):

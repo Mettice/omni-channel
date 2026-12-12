@@ -30,7 +30,7 @@ from retell.tools.registry import tools_for  # noqa: E402
 TOOLS = tools_for("fmcg")
 QUOTE = {"items": [{"product_code": "OIL-SF-5L", "quantity": 200}],
          "destination_country": "Nigeria", "incoterm": "CIF"}
-ESCALATE = {"reason": "customer_request", "summary": "Wants to talk to sales"}
+ESCALATE = {"reason": "customer_request", "summary": "Wants to talk to sales", "contact": ""}
 ALICE, BOB = "c_" + "A" * 22, "c_" + "B" * 22
 
 

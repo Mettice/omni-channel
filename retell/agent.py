@@ -79,5 +79,5 @@ async def _execute(name: str, arguments, domain: str, backend, customer_id: str)
     except Exception as e:
         # Internals go to the log, not to the model (and so not to the customer)
         logger.error(f"Tool {tool.name} failed: {e}", exc_info=True)
-        return {"error": "The tool is not working right now. Offer to connect the customer to a person."}, False
+        return {"error": "The tool is not working right now. Tell the customer, and do not guess the answer."}, False
     return result, "error" not in result

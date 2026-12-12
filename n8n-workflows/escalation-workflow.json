@@ -45,6 +45,12 @@
               "name": "summary",
               "value": "={{ String($json.body.args?.summary || $json.body.message || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
               "type": "string"
+            },
+            {
+              "id": "5",
+              "name": "contact",
+              "value": "={{ String($json.body.args?.contact || 'none given').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+              "type": "string"
             }
           ]
         },
@@ -62,7 +68,7 @@
     {
       "parameters": {
         "channel": "#support-escalations",
-        "text": "=:rotating_light: *New escalation* {{ $json.reference }}\n\n*Customer:* {{ $json.customer_id }}\n*Reason:* {{ $json.reason }}\n*Summary:* {{ $json.summary }}",
+        "text": "=:rotating_light: *New escalation* {{ $json.reference }}\n\n*Customer:* {{ $json.customer_id }}\n*Reason:* {{ $json.reason }}\n*Contact:* {{ $json.contact }}\n*Summary:* {{ $json.summary }}",
         "otherOptions": {}
       },
       "type": "n8n-nodes-base.slack",

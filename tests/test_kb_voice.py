@@ -131,9 +131,9 @@ class GroundedVoiceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_retrieval_failure_still_answers(self):
         self.retriever = FakeRetriever(fail=True)
-        self.chunks = ["I don't know — let me connect you to a person."]
+        self.chunks = ["I don't know that one. Our support team can help you with it."]
         spoken, _ = await self.call("how long to ship")
-        self.assertEqual(spoken, "I don't know — let me connect you to a person.")
+        self.assertEqual(spoken, "I don't know that one. Our support team can help you with it.")
         self.assertNotIn("<sources>", self.captured["messages"][0]["content"])
 
     async def test_kb_disabled_keeps_old_prompt(self):

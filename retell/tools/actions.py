@@ -32,8 +32,10 @@ from typing import Optional
 
 try:
     from ..config import logger
+    from ..handoff import contact_error
 except ImportError:  # flat import mode (python retell/server.py)
     from config import logger
+    from handoff import contact_error
 
 PROPOSAL_TTL = timedelta(minutes=10)
 
@@ -57,8 +59,10 @@ def summarize(tool: str, args: dict) -> str:
 class ActionRunner:
     """Has the same run() signature as a backend, so the tool loop doesn't change."""
 
-    def __init__(self, backend, store, tools, turn_id: str, now=_utcnow, ttl: timedelta = PROPOSAL_TTL):
+    def __init__(self, backend, store, tools, turn_id: str, now=_utcnow, ttl: timedelta = PROPOSAL_TTL,
+                 customer_words: Optional[list[str]] = None):
         self.backend, self.store, self.turn_id = backend, store, turn_id
+        self.customer_words = customer_words  # the customer's messages; None = can't be checked (voice)
         self.tools = {t.name: t for t in tools}
         self.now, self.ttl = now, ttl
 
@@ -66,6 +70,9 @@ class ActionRunner:
         spec = self.tools[tool]
         if spec.kind == "read":
             return await self.backend.run(tool, args, customer_id, idempotency_key)
+        problem = contact_error(args.get("contact", ""), self.customer_words)
+        if problem:
+            return {"error": problem}  # nothing stored, nothing sent
         h = args_hash(args)
         if spec.needs_confirmation:
             return await self._confirmable(tool, args, h, customer_id)

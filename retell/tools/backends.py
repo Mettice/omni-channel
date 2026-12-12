@@ -96,7 +96,7 @@ class N8nBackend:
         if spec is None:
             return {"error": f"Tool {tool} is not available"}
         unavailable = {"error": "This service is not available right now. Nothing was sent. "
-                                "Offer to connect the customer to a person."}
+                                "Tell the customer, and do not guess the answer."}
         if not self._base:
             return unavailable
 

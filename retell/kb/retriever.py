@@ -5,7 +5,7 @@ Retrieve knowledge-base passages for a question (design 3, step 4).
     -> "don't know" gate: keep passages with similarity >= min_similarity
 
 If nothing passes the gate, the result is not grounded and the caller should
-answer "I don't know — let me connect you to a person" without calling the LLM.
+say it doesn't know instead of guessing (see prompting.DONT_KNOW).
 min_similarity is chosen by evals/retrieval_eval.py, never by hand, and it is
 specific to one embedding model.
 """

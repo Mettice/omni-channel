@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 import httpx
 
@@ -23,7 +24,7 @@ from aiohttp.test_utils import make_mocked_request  # noqa: E402
 
 from retell import llm, server, sessions  # noqa: E402
 from retell.agent import MAX_TOOL_ROUNDS, run_turn  # noqa: E402
-from retell.kb.prompting import build_kb_instructions  # noqa: E402
+from retell.kb.prompting import DONT_KNOW, DONT_KNOW_OFFER, build_kb_instructions  # noqa: E402
 from retell.tools.actions import MemoryActionStore  # noqa: E402
 from retell.tools.backends import DemoBackend  # noqa: E402
 from retell.tools.registry import tools_for  # noqa: E402
@@ -253,6 +254,35 @@ class ChatWithToolsTest(unittest.IsolatedAsyncioTestCase):
         await self.send("Where is SHP-48213?")
         offered = {t["function"]["name"] for t in self.model.requests[0]["tools"]}
         self.assertEqual(offered, {"track_shipment"})
+
+    async def escalate(self, message, contact, history=()):
+        store = MemoryActionStore()
+        server._get_action_store = lambda: store
+        server.get_customer_messages = lambda cid: list(history)
+        self.model.replies = [asks(tool_call("escalate_to_human", {
+            "reason": "customer_request", "summary": "Wants a person", "contact": contact})), says("ok")]
+        _, body = await self.send(message)
+        return body["tools_used"][0]["ok"]
+
+    async def test_contact_must_come_from_the_customers_own_messages(self):
+        self.assertTrue(await self.escalate("it's ana@example.com", "ana@example.com"))
+        self.assertTrue(await self.escalate("yes please", "bo@example.com",
+                                            [{"role": "user", "content": "I'm bo@example.com"}]))
+        self.assertFalse(await self.escalate("a manager", "sales@example.com",
+                                             [{"role": "assistant", "content": "Write to sales@example.com"}]))
+        self.assertEqual(len(self.backend.calls), 2)
+
+    async def test_a_person_is_offered_only_with_the_escalation_tool(self):
+        async def passages(*a):
+            return []
+
+        with mock.patch.object(server, "KB_ENABLED", True), mock.patch.object(server, "_retrieve_passages", passages):
+            for store, text in ((None, DONT_KNOW), (MemoryActionStore(), DONT_KNOW_OFFER)):
+                server._get_action_store = lambda: store
+                self.model.requests.clear()
+                self.model.replies = [says(text)]
+                await self.send("What is your CEO's name?")
+                self.assertIn(text, self.model.requests[0]["messages"][0]["content"])
 
     async def test_quote_needs_a_yes_in_a_later_message(self):
         store = MemoryActionStore()

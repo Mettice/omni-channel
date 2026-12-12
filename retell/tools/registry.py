@@ -79,6 +79,9 @@ FMCG_TOOLS = [
                        "enum": ["customer_request", "cannot_answer", "complaint", "other"]},
             "summary": {"type": "string", "minLength": 1, "maxLength": 500,
                         "description": "One or two sentences for the human agent"},
+            "contact": {"type": "string", "maxLength": 120,
+                        "description": "Email or phone number exactly as the customer gave it. Ask for it "
+                                       "once before calling. Empty string if they don't want to give one."},
         }),
         kind="write", needs_confirmation=False,
     ),
