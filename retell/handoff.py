@@ -23,10 +23,10 @@ from typing import NamedTuple, Optional
 
 try:
     from .config import logger
-    from .kb.prompting import DONT_KNOW_OFFER, is_dont_know
+    from .kb.prompting import OFFER_PERSON, is_dont_know
 except ImportError:  # flat import mode (python retell/server.py)
     from config import logger
-    from kb.prompting import DONT_KNOW_OFFER, is_dont_know
+    from kb.prompting import OFFER_PERSON, is_dont_know
 
 ASK_CONTACT = "What's the best email or phone number to reach you?"
 ASK_REPLY = f"Of course. {ASK_CONTACT}"
@@ -108,7 +108,7 @@ def before_reply(history: list[dict], message: str) -> Optional[Handoff]:
         contact = _find_contact(message)
         if contact:
             return Handoff("open_ticket", "cannot_answer" if is_dont_know(last) else "customer_request", contact)
-    if not _PERSON.search(message) and not (DONT_KNOW_OFFER in last and _YES.fullmatch(message)):
+    if not _PERSON.search(message) and not (OFFER_PERSON in last and _YES.fullmatch(message)):
         return None  # includes a customer who ignored our question and asked something else
     # An earlier email can be reused; an earlier number may be an order or a quantity, so only this message's
     earlier = [e for e in map(_find_email, _said(history, "user")) if e]

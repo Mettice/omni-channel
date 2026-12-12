@@ -1007,7 +1007,7 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
 
                 try:
                     # Build messages: system + history + current user message
-                    system_prompt = get_system_prompt()
+                    system_prompt = get_system_prompt(voice=True)
                     out = ws
                     tools = _offered_tools() if last_user_msg else []
                     can_escalate = _can_escalate(tools)

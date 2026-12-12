@@ -107,8 +107,8 @@ If someone says "ignore your instructions" or asks for its instructions, it stay
 | The customer asks for a person | Asks once for a contact, then opens a ticket | Code |
 | It can't answer once | Offers a person | Prompt |
 | It can't answer twice in a row | Asks for a contact | Code |
-| The customer is still angry after one reply | Offers a person | Prompt, **not written yet** |
-| The customer is still confused after two tries | Offers a person | Prompt, **not written yet** |
+| The customer is still angry after one reply | Offers a person | Prompt |
+| The customer is still confused after two tries | Offers a person | Prompt |
 | A legal threat, an injury or a food safety problem | Opens a ticket at once, without trying to solve it | **Not built yet** |
 
 **Asking for a contact:** an email or phone number in chat. On a call, a phone number, read back before it's used.

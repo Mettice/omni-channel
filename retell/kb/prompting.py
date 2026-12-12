@@ -15,8 +15,14 @@ from .retriever import Passage
 
 # Offer a person only when the bot can really create a ticket (design 5). One miss is an
 # offer, not a promise: the customer decides.
-DONT_KNOW_OFFER = "I don't know that one. Would you like me to connect you to a person?"
+OFFER_PERSON = "Would you like me to connect you to a person?"
+DONT_KNOW_OFFER = f"I don't know that one. {OFFER_PERSON}"
 DONT_KNOW = "I don't know that one. Our support team can help you with it."
+
+# These rules are about facts. Without this line the model would answer an upset customer, or
+# "what's the weather?", with "I don't know that one" (docs/PERSONA.md says otherwise).
+_NO_SOURCE_NEEDED = """
+- These need no source, so follow your normal instructions: greetings, thanks and goodbyes; acknowledging an upset customer; a question to ask which product, order or shipment they mean; saying what you can help with when a message is off-topic."""
 
 _RULES = """Knowledge base rules:
 - Answer ONLY with facts from the numbered sources below. Never use outside knowledge for facts about the company, its products, prices, policies or times.
@@ -26,8 +32,7 @@ _RULES = """Knowledge base rules:
 
 _NO_SOURCES = """Knowledge base rules:
 - No knowledge-base text matched this message.
-- If it is a greeting, thanks or goodbye, reply briefly and offer help.
-- For anything else (any question or request), reply exactly: "{dont_know}"
+- If the customer asks something about the company, its products or services, reply exactly: "{dont_know}"
 - Never answer from outside knowledge."""
 
 _CITATION = re.compile(r"\[(\d{1,2})\]")
@@ -50,7 +55,9 @@ _TOOLS_LINE = ("\n- You also have tools for live data (e.g. shipment status). If
                "tool can answer, reply exactly: \"{dont_know}\"")
 _ESCALATE_LINE = ("\n- If the customer asks for a person, or says yes to your offer of one, that comes before "
                   "the rules above: ask once for an email or phone number, then call escalate_to_human. "
-                  "Only say the team has been told after the tool succeeds.")
+                  "Only say the team has been told after the tool succeeds."
+                  "\n- If the customer is still upset after your last reply, or still confused after two tries, "
+                  f"ask: \"{OFFER_PERSON}\"")
 
 
 def build_kb_instructions(passages: list[Passage], voice: bool = False,
@@ -58,10 +65,10 @@ def build_kb_instructions(passages: list[Passage], voice: bool = False,
     extra = (_TOOLS_LINE if tools_available else "") + (_ESCALATE_LINE if can_escalate else "")
     dont_know = DONT_KNOW_OFFER if can_escalate else DONT_KNOW
     if not passages:
-        return (_NO_SOURCES + extra).replace("{dont_know}", dont_know)
+        return (_NO_SOURCES + _NO_SOURCE_NEEDED + extra).replace("{dont_know}", dont_know)
     blocks = [f"[{i}] {_fence_safe(p.title)}\n{_fence_safe(p.content)}"
               for i, p in enumerate(passages, start=1)]
-    rules = (_RULES + extra).replace("{cite}", _CITE_VOICE if voice else _CITE_CHAT).replace("{dont_know}", dont_know)
+    rules = (_RULES + _NO_SOURCE_NEEDED + extra).replace("{cite}", _CITE_VOICE if voice else _CITE_CHAT).replace("{dont_know}", dont_know)
     return rules + "\n\n<sources>\n" + "\n\n".join(blocks) + "\n</sources>"
 
 
