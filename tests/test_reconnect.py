@@ -56,10 +56,6 @@ class ReconnectTest(unittest.IsolatedAsyncioTestCase):
             patcher = mock.patch.object(server, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        for name in ("generate_response_streaming",):  # the no-tools path calls the model through llm.py
-            patcher = mock.patch.dict(getattr(server, name).__globals__, {"stream_completion": stream_completion})
-            patcher.start()
-            self.addCleanup(patcher.stop)
 
         # Started like main() does. aiohttp's TestServer would cancel the reply when the client
         # drops; the real server lets it finish.

@@ -152,12 +152,13 @@ class HistoryDedupTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[-1], {"role": "user", "content": "new question"})
 
     async def test_voice_sends_user_message_once(self):
-        async def fake_stream(messages, ws, response_id):
+        async def fake_stream(messages, on_text, tools=None, tool_choice="auto"):
             self.captured["messages"] = messages
-            return "ok"
+            await on_text("ok")
+            return {"role": "assistant", "content": "ok"}
 
-        self._orig["generate_response_streaming"] = server.generate_response_streaming
-        server.generate_response_streaming = fake_stream
+        self._orig["stream_completion"] = server.stream_completion
+        server.stream_completion = fake_stream
 
         fake_ws = FakeWS([
             {"interaction_type": "response_required", "response_id": 1,

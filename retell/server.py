@@ -51,7 +51,6 @@ try:
     from .llm import (
         chat_completion,
         generate_response,
-        generate_response_streaming,
         stream_completion,
         close_http_client
     )
@@ -109,7 +108,6 @@ except ImportError:
     from llm import (
         chat_completion,
         generate_response,
-        generate_response_streaming,
         stream_completion,
         close_http_client
     )
@@ -718,6 +716,11 @@ class _VoiceReply:
         await self._ws.flush()  # a tool may run now: say what we have first
         return msg
 
+    async def complete_plain(self, messages) -> str:
+        """The model call without tools."""
+        await self.complete(messages)
+        return self.text
+
     async def filler(self):
         """Called when a tool is about to run. Silence sounds like a dropped call."""
         if not self._spoke:
@@ -1075,12 +1078,11 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                         customer_id=customer_id, domain=DOMAIN, system_prompt=get_system_prompt(voice=True),
                         tools=tools, can_escalate=_can_escalate(tools), runner=runner,
                         complete=reply.complete,
-                        plain=lambda messages: generate_response_streaming(messages, out, response_id),
+                        plain=reply.complete_plain,
                         retrieve=_retrieve_passages if search else None,
                         thread_id=f"call:{call_id}", turn_id=turn_id, voice=reply),
                         earlier=call.earlier, silent=silent, last_reply=call.last_reply)
-                    if turn["tools_used"] is not None:  # None: generate_response_streaming has finished it
-                        await reply.finish(end_call=turn.get("end_call", False))
+                    await reply.finish(end_call=turn.get("end_call", False))
                     if silent:
                         continue  # not part of the conversation: nothing to save
                     response = turn["response"]

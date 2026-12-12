@@ -83,16 +83,6 @@ class StreamCompletionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(msg["tool_calls"][0]["function"]["arguments"]), {"reference": "SHP-48213"})
         self.assertEqual(self.sent["tool_choice"], "none")
 
-    async def test_replies_without_tools_have_their_type_too(self):
-        async def complete(messages, on_text):
-            await on_text("Hello")
-            return {"role": "assistant", "content": "Hello"}
-
-        ws = FakeWS([])
-        with mock.patch.object(llm, "stream_completion", complete):
-            await llm.generate_response_streaming([], ws, 3)
-        self.assertEqual([(e["response_type"], e["content_complete"]) for e in map(json.loads, ws.sent)],
-                         [("response", False), ("response", True)])
 
 
 class VoiceTurnIdTest(unittest.TestCase):
@@ -429,6 +419,15 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
         t = [("user", "where is SHP-48213")]
         await self.call([], t, t + [("agent", "At sea."), SILENCE], t + [("agent", "At sea."), ("user", "bye")])
         self.assertEqual({e["response_type"] for e in self.events}, {"response"})
+
+    async def test_replies_without_tools_are_spoken_the_same_way(self):
+        self.script = [says("Yes. It opens at 08:00.")]
+        with mock.patch.object(server, "TOOLS_ENABLED", False):
+            await self.call([("user", "are you open")])
+        self.assertEqual([(e["response_type"], e["content"], e["content_complete"])
+                          for e in self.events if e["response_id"] == 1],
+                         [("response", "Yes. ", False), ("response", "It opens at 8 AM.", False), ("response", "", True)])
+        self.assertEqual(self.rows[-1], ("agent", "Yes. It opens at 08:00."))
 
     async def test_a_discarded_greeting_is_said_again_without_the_model(self):
         self.assertEqual(await self.call([], []), [server.get_greeting()] * 2)

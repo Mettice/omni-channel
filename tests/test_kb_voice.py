@@ -69,12 +69,11 @@ class GroundedVoiceTest(unittest.IsolatedAsyncioTestCase):
         self.retriever = FakeRetriever([SEA])
         self.chunks = ["Sea freight takes 3 to 6 weeks ", "[", "1", "]", "."]
 
-        async def fake_stream(messages, ws, response_id):
+        async def fake_stream(messages, on_text, tools=None, tool_choice="auto"):
             self.captured["messages"] = messages
-            for c in self.chunks:  # mimics llm.generate_response_streaming
-                await ws.send_str(json.dumps({"response_id": response_id, "content": c, "content_complete": False}))
-            await ws.send_str(json.dumps({"response_id": response_id, "content": "", "content_complete": True}))
-            return "".join(self.chunks)
+            for c in self.chunks:
+                await on_text(c)
+            return {"role": "assistant", "content": "".join(self.chunks)}
 
         async def get_retriever():
             return self.retriever
@@ -87,7 +86,7 @@ class GroundedVoiceTest(unittest.IsolatedAsyncioTestCase):
             "STREAMING_CHUNK_DELAY": 0,
             "KB_ENABLED": True,
             "_get_kb_retriever": get_retriever,
-            "generate_response_streaming": fake_stream,
+            "stream_completion": fake_stream,
             "save_message": lambda cid, role, msg, channel="voice": self.rows.append(
                 {"role": "assistant" if role == "agent" else "user", "content": msg}),
             "get_customer_messages": lambda cid: list(self.rows),

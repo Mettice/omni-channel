@@ -109,43 +109,6 @@ async def chat_completion(messages: list, tools: Optional[list] = None, tool_cho
     return choices[0]["message"]
 
 
-async def generate_response_streaming(messages: list, ws, response_id: int) -> str:
-    """
-    Streaming response generation for Retell Custom LLM.
-    Streams tokens directly to the WebSocket and returns the full response.
-
-    Args:
-        messages: List of OpenAI-format messages
-        ws: WebSocket connection to stream to
-        response_id: Retell response ID for correlation
-
-    Returns:
-        Full generated response text
-
-    Raises:
-        RuntimeError: If API key not set or API call fails
-    """
-    async def send(text: str):
-        await ws.send_str(json.dumps({
-            "response_type": "response",
-            "response_id": response_id,
-            "content": text,
-            "content_complete": False
-        }))
-
-    msg = await stream_completion(messages, on_text=send)
-
-    # Send completion signal to Retell
-    await ws.send_str(json.dumps({
-        "response_type": "response",
-        "response_id": response_id,
-        "content": "",
-        "content_complete": True
-    }))
-
-    return msg["content"] or ""
-
-
 async def stream_completion(messages: list, on_text, tools: Optional[list] = None,
                             tool_choice: str = "auto") -> dict:
     """
