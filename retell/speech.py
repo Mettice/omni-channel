@@ -202,6 +202,7 @@ class Sentences:
 
     def __init__(self):
         self._held = ""
+        self._started = False  # the start of the held sentence has been given out already
 
     def feed(self, piece: str) -> list[str]:
         self._held += piece
@@ -209,13 +210,36 @@ class Sentences:
         for end in SENTENCE_END.finditer(self._held):
             out.append(self._held[start:end.end()])
             start = end.end()
+            self._started = False
         self._held = self._held[start:]
         while len(self._held) > MAX_WAIT:  # don't keep the caller waiting for a full stop
             cut = self._held.rfind(" ", 0, MAX_WAIT) + 1 or MAX_WAIT
             out.append(self._held[:cut])
             self._held = self._held[cut:]
+            self._started = True
         return out
 
+    def drop(self) -> bool:
+        """Throw away the held sentence. False if it is too late, because its start is already out."""
+        if self._started:
+            return False
+        self._held = ""
+        return True
+
     def flush(self) -> str:
-        held, self._held = self._held, ""
+        held, self._held, self._started = self._held, "", False
         return held
+
+
+def finished_part(text: str) -> str:
+    """A reply that hit the length limit, without its unfinished last sentence. All of it if that is the only one."""
+    ends = list(SENTENCE_END.finditer(text.rstrip()))
+    if not ends or text.rstrip().endswith((".", "!", "?")):
+        return text
+    return text[:ends[-1].start()]
+
+
+def turn_size(text: str) -> tuple[int, int, int]:
+    """(sentences, words, questions). A good turn on a call is 2 sentences at most, with one question."""
+    sentences = [s for s in SENTENCE_END.split(text) if s.strip()]
+    return len(sentences), len(text.split()), sum(s.rstrip().endswith("?") for s in sentences)

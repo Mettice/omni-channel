@@ -17,7 +17,7 @@ from datetime import date
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from retell.speech import MAX_WAIT, Sentences, spoken, written  # noqa: E402
+from retell.speech import MAX_WAIT, Sentences, finished_part, spoken, turn_size, written  # noqa: E402
 
 TODAY = date(2026, 12, 12)
 KB = os.path.join(os.path.dirname(__file__), "..", "docs", "kb", "fmcg")
@@ -185,6 +185,41 @@ class SentencesTest(unittest.TestCase):
         self.assertLessEqual(max(map(len, out)), MAX_WAIT)
         self.assertTrue(all(s.endswith(" ") for s in out))  # never in the middle of a word
         self.assertEqual("".join(out) + sentences.flush(), text + " ")
+
+    def test_a_held_sentence_can_be_dropped_unless_its_start_is_out(self):
+        sentences = Sentences()
+        sentences.feed("Yes. It takes")
+        self.assertTrue(sentences.drop())
+        self.assertEqual(sentences.flush(), "")
+        sentences.feed("word " * 70)
+        self.assertFalse(sentences.drop())
+        sentences.feed("end. And then")  # the long one is finished: this is a new sentence
+        self.assertTrue(sentences.drop())
+
+
+class TurnSizeTest(unittest.TestCase):
+    def test_counts(self):
+        for text, expected in (
+            ("", (0, 0, 0)),
+            ("Yes.", (1, 1, 0)),
+            ("It takes 3 to 4 weeks, e.g. to Lagos. Shall I send a quote?", (2, 14, 1)),
+            ("Where to? And how many?", (2, 5, 2)),
+            ("It costs 1.5 euros", (1, 4, 0)),
+            ("Is that SHP-48213? We open at 08:00.", (2, 7, 1)),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(turn_size(text), expected)
+
+    def test_the_finished_part(self):
+        for text, expected in (
+            ("It takes 3 weeks. We also ship to", "It takes 3 weeks."),
+            ("One. Two? Three and", "One. Two?"),
+            ("It takes 3 weeks. We ship.", "It takes 3 weeks. We ship."),  # stopped at a full stop: nothing is missing
+            ("It takes about three", "It takes about three"),  # all we have: half an answer beats silence
+            ("", ""),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(finished_part(text), expected)
 
 
 class WrittenTest(unittest.TestCase):

@@ -62,7 +62,7 @@ try:
     from .tools.backends import DemoBackend, N8nBackend
     from .tools.registry import tools_for
     from .kb.prompting import CitationStripper, cited_sources, is_dont_know, strip_citations
-    from .speech import Sentences, spoken, written
+    from .speech import Sentences, finished_part, spoken, turn_size, written
     from .kb.retriever import Retriever, build_search_query
     from .embeddings import detect_intents_hybrid
     from .analytics import (
@@ -119,7 +119,7 @@ except ImportError:
     from tools.backends import DemoBackend, N8nBackend
     from tools.registry import tools_for
     from kb.prompting import CitationStripper, cited_sources, is_dont_know, strip_citations
-    from speech import Sentences, spoken, written
+    from speech import Sentences, finished_part, spoken, turn_size, written
     from kb.retriever import Retriever, build_search_query
     from embeddings import detect_intents_hybrid
     from analytics import (
@@ -712,7 +712,15 @@ class _VoiceReply:
 
     async def complete(self, messages, tools=None, tool_choice="auto") -> dict:
         self._needs_space = self._spoke  # separate this round's text from what was said before
+        before = len(self.text)
         msg = await stream_completion(messages, on_text=self._on_text, tools=tools, tool_choice=tool_choice)
+        if msg.get("cut"):
+            whole = strip_citations(self.text[before:])
+            finished = finished_part(whole)
+            dropped = finished != whole and self._ws.drop()
+            logger.warning(f"Reply hit the length limit, unfinished sentence dropped: {dropped}")
+            if dropped:
+                self.text = self.text[:before] + (" " if before else "") + finished
         await self._ws.flush()  # a tool may run now: say what we have first
         return msg
 
@@ -812,6 +820,11 @@ class _SpeakingWS:
         for sentence in self._sentences.feed(self._stripper.flush()):
             await self._say(sentence)
         await self._say(self._sentences.flush())
+
+    def drop(self) -> bool:
+        """Don't say what is still held back. False if the caller already hears the start of it."""
+        self._stripper.flush()
+        return self._sentences.drop()
 
     async def _say(self, text: str):
         if text.strip():
@@ -1093,7 +1106,8 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                     # Calculate response time
                     response_time_ms = (time.time() - request_start) * 1000
 
-                    logger.info(f"Streamed response ({len(response)} characters), "
+                    sentences, words, questions = turn_size(response)
+                    logger.info(f"Reply: {sentences} sentences, {words} words, {questions} questions, "
                                 f"stage: {turn.get('stage', 'unchanged')}")
                     save_message(customer_id, "agent", response)
                     track_message(customer_id, "agent", "voice", response_time_ms=response_time_ms)

@@ -43,8 +43,9 @@ QUOTE = {"items": [{"product_code": "OIL-SF-5L", "quantity": 200}],
 
 
 class StreamCompletionTest(unittest.IsolatedAsyncioTestCase):
-    async def stream(self, deltas, **kwargs):
-        lines = [f"data: {json.dumps({'choices': [{'delta': d}]})}\n\n" for d in deltas]
+    async def stream(self, deltas, finish="stop", **kwargs):
+        lines = [f"data: {json.dumps({'choices': [{'delta': d, 'finish_reason': None}]})}\n\n" for d in deltas]
+        lines += [f"data: {json.dumps({'choices': [{'delta': {}, 'finish_reason': finish}]})}\n\n"]
         lines += ['data: {"choices": []}\n\n', "data: [DONE]\n\n"]  # usage-style chunk with no choices
         self.sent = {}
 
@@ -68,6 +69,11 @@ class StreamCompletionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(msg["content"], "Hello")
         self.assertNotIn("tool_calls", msg)
         self.assertNotIn("tools", self.sent)
+
+    async def test_a_reply_that_hit_the_length_limit_is_marked(self):
+        for finish, cut in (("stop", False), ("length", True), ("tool_calls", False)):
+            msg, _ = await self.stream([{"content": "It takes"}], finish=finish)
+            self.assertEqual(msg.get("cut", False), cut)
 
     async def test_tool_call_fragments_are_joined_and_never_spoken(self):
         msg, spoken = await self.stream([
@@ -124,6 +130,11 @@ def says(text):
     return (text, None)
 
 
+def cut_off(text):
+    """The model hit its length limit."""
+    return (text, None, "cut")
+
+
 class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.rows, self.requests, self.script = [], [], []
@@ -133,11 +144,11 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
 
         async def stream_completion(messages, on_text, tools=None, tool_choice="auto"):
             self.requests.append({"messages": [dict(m) for m in messages], "tools": tools})
-            text, calls = self.script.pop(0)
-            for word in text.split(" ") if text else []:
-                await on_text(word if word == text.split(" ")[0] else " " + word)
+            text, calls, *cut = self.script.pop(0)
+            for i, word in enumerate(text.split(" ") if text else []):
+                await on_text(" " + word if i else word)
             msg = {"role": "assistant", "content": text or None}
-            return {**msg, "tool_calls": calls} if calls else msg
+            return {**msg, **({"tool_calls": calls} if calls else {}), **({"cut": True} if cut else {})}
 
         async def noop(*a, **k):
             return None
@@ -379,6 +390,41 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
         spoken = await self.call(t, t + [("agent", "It is S H P, 4 8"), ("user", "can you repeat that?")])
         self.assertTrue(spoken[0].startswith("It is S H P, 4 8 2 1 3, due 28 December"))
         self.assertEqual(spoken[0], spoken[1])
+
+    # --- Short turns (design 7, step 3) ---
+
+    async def test_an_unfinished_sentence_is_not_spoken_or_saved(self):
+        self.script = [cut_off("It takes 3 weeks [1]. We open at 08:00. Our ships also go to")]
+        spoken = await self.call([("user", "how long")])
+        self.assertEqual(spoken, ["It takes 3 weeks. We open at 8 AM. "])
+        self.assertEqual(self.rows[-1], ("agent", "It takes 3 weeks. We open at 08:00."))
+
+    async def test_a_source_number_cut_in_half_is_dropped_too(self):
+        self.script = [cut_off("It takes 3 weeks. We also sail to Lagos [1")]
+        self.assertEqual(await self.call([("user", "how long")]), ["It takes 3 weeks. "])
+
+    async def test_half_an_answer_is_better_than_silence(self):
+        self.script = [cut_off("It takes about three")]
+        self.assertEqual(await self.call([("user", "how long")]), ["It takes about three"])
+
+    async def test_a_reply_cut_after_a_tool_keeps_what_came_before(self):
+        self.script = [asks("track_shipment", {"reference": "SHP-48213"}, "Let me look."),
+                       cut_off("It is at sea. It left on the")]
+        self.assertEqual(await self.call([("user", "where is it")]), ["Let me look. It is at sea. "])
+        self.assertEqual(self.rows[-1], ("agent", "Let me look. It is at sea."))
+
+    async def test_the_rest_of_a_long_sentence_that_has_started_is_said(self):
+        long = "One. " + "and so on " * 40 + "until"
+        self.script = [cut_off(long)]
+        self.assertEqual(await self.call([("user", "tell me")]), [long])  # the caller already hears its start
+        self.assertEqual(self.rows[-1], ("agent", long))
+
+    async def test_the_size_of_each_turn_is_logged_without_its_words(self):
+        self.script = [says("It takes 3 to 4 weeks. Shall I send a quote?")]
+        with self.assertLogs("omni", "INFO") as logs:
+            await self.call([("user", "how long")])
+        self.assertIn("2 sentences, 11 words, 1 questions", "\n".join(logs.output))
+        self.assertNotIn("Shall I", "\n".join(logs.output))
 
     # --- Returning to an open question (design 6, step 5) ---
 

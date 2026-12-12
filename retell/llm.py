@@ -116,7 +116,8 @@ async def stream_completion(messages: list, on_text, tools: Optional[list] = Non
     arrives. Tool calls arrive in fragments, keyed by index: they are joined
     and returned, never passed to on_text, so they can't be spoken.
 
-    Returns the same assistant message dict as chat_completion.
+    Returns the same assistant message dict as chat_completion, plus "cut": True
+    if the model hit MAX_TOKENS in the middle of its answer.
     """
     if not OPENAI_API_KEY:
         raise RuntimeError("OPENAI_API_KEY is not set")
@@ -136,6 +137,7 @@ async def stream_completion(messages: list, on_text, tools: Optional[list] = Non
         payload["tool_choice"] = tool_choice
 
     full_response = ""
+    cut = False
     tool_calls: dict = {}  # index -> tool call being assembled
 
     # Use a fresh client for streaming to avoid connection issues
@@ -166,7 +168,9 @@ async def stream_completion(messages: list, on_text, tools: Optional[list] = Non
                         data = json.loads(data_str)
                     except json.JSONDecodeError:
                         continue
-                    delta = (data.get("choices") or [{}])[0].get("delta") or {}
+                    choice = (data.get("choices") or [{}])[0]
+                    cut = cut or choice.get("finish_reason") == "length"
+                    delta = choice.get("delta") or {}
                     for part in delta.get("tool_calls") or []:
                         call = tool_calls.setdefault(part["index"], {
                             "id": "", "type": "function", "function": {"name": "", "arguments": ""}})
@@ -187,4 +191,6 @@ async def stream_completion(messages: list, on_text, tools: Optional[list] = Non
     msg = {"role": "assistant", "content": full_response or None}
     if tool_calls:
         msg["tool_calls"] = [tool_calls[i] for i in sorted(tool_calls)]
+    if cut:
+        msg["cut"] = True
     return msg
