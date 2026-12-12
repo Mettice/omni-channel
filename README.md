@@ -25,7 +25,7 @@ flowchart LR
   S -. background task .-> N[n8n webhooks]
 ```
 
-Full walkthrough with request traces, data model and intent flow: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
+Full walkthrough with request traces, data model and intent flow: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**. How the assistant speaks and when it hands over: **[docs/PERSONA.md](docs/PERSONA.md)**.
 
 ## Measured quality
 

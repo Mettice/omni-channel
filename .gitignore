@@ -40,5 +40,6 @@ evals/.cache/
 # Private notes (design docs, plan, interview prep): kept locally, not published
 /docs/*
 !/docs/ARCHITECTURE.md
+!/docs/PERSONA.md
 !/docs/kb/
 !/docs/demo.gif
