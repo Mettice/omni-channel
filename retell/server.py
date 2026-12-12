@@ -49,6 +49,7 @@ try:
         chat_completion,
         generate_response,
         generate_response_streaming,
+        stream_completion,
         close_http_client
     )
     from .intents import trigger_intent_webhook
@@ -101,6 +102,7 @@ except ImportError:
         chat_completion,
         generate_response,
         generate_response_streaming,
+        stream_completion,
         close_http_client
     )
     from intents import trigger_intent_webhook
@@ -557,10 +559,7 @@ async def chat(request: web.Request) -> web.StreamResponse:
     save_message(customer_id, "user", message, channel="web")
     track_message(customer_id, "user", "chat")
 
-    # Write tools need the action table (confirmations, duplicate protection): without it,
-    # only read tools are offered rather than running writes unprotected.
-    action_store = _get_action_store() if TOOLS_ENABLED else None
-    tools = [t for t in tools_for(DOMAIN) if t.kind == "read" or action_store] if TOOLS_ENABLED else []
+    tools = _offered_tools()
     system_prompt = get_system_prompt()
     passages = None  # None = knowledge base off: old behaviour, no sources in the reply
     if KB_ENABLED:
@@ -571,10 +570,8 @@ async def chat(request: web.Request) -> web.StreamResponse:
     tools_used = None  # None = tools off: old behaviour
     try:
         if tools:
-            runner = _get_tool_backend()
-            if action_store:
-                # One turn = this chat message: a proposal can only be confirmed by a later one
-                runner = ActionRunner(runner, action_store, tools, turn_id=uuid.uuid4().hex)
+            # One turn = this chat message: a proposal can only be confirmed by a later one
+            runner = _tool_runner(_get_tool_backend(), tools, turn_id=uuid.uuid4().hex)
             reply = await run_turn(messages, tools, chat_completion, runner,
                                    customer_id=customer_id, domain=DOMAIN)
             response, tools_used = reply.text, reply.tools_used
@@ -632,6 +629,91 @@ def _get_action_store():
         except Exception as e:
             logger.warning(f"Write tools disabled: {e}")
     return _action_store
+
+
+def _offered_tools() -> list:
+    """
+    Write tools need the action table (confirmations, duplicate protection): without it,
+    only read tools are offered rather than running writes unprotected.
+    """
+    if not TOOLS_ENABLED:
+        return []
+    return [t for t in tools_for(DOMAIN) if t.kind == "read" or _get_action_store()]
+
+
+def _tool_runner(backend, tools: list, turn_id: str):
+    store = _get_action_store()
+    return ActionRunner(backend, store, tools, turn_id=turn_id) if store else backend
+
+
+# --- Tools in voice calls ---
+
+VOICE_FILLER = "One moment, let me check that."
+
+
+def _voice_turn_id(call_id: str, transcript: list) -> str:
+    """
+    A turn = what the caller said since the agent last spoke. Retell can ask for several
+    replies to the same speech and discards the older ones, so a new request is not proof
+    that the caller heard the question. Only speech AFTER the agent spoke is a new turn.
+    """
+    turns, previous = 0, None
+    for utterance in transcript:
+        role = utterance.get("role")
+        if role == "user" and previous != "user":
+            turns += 1
+        previous = role
+    return f"{call_id}:{turns}"
+
+
+class _VoiceReply:
+    """Speaks one reply, which may be several LLM rounds with tools in between."""
+
+    def __init__(self, ws, response_id: int):
+        self._ws, self._response_id = ws, response_id
+        self._needs_space = False
+        self._spoke = False
+        self.text = ""  # the reply as saved to history: everything spoken except the filler
+
+    async def _send(self, text: str, complete: bool = False):
+        await self._ws.send_str(json.dumps({
+            "response_id": self._response_id, "content": text, "content_complete": complete}))
+
+    async def _on_text(self, text: str):
+        if self._needs_space:
+            await self._send(" ")
+            self.text += " " if self.text else ""
+            self._needs_space = False
+        self._spoke = True
+        self.text += text
+        await self._send(text)
+
+    async def complete(self, messages, tools=None, tool_choice="auto") -> dict:
+        self._needs_space = self._spoke  # separate this round's text from what was said before
+        return await stream_completion(messages, on_text=self._on_text, tools=tools, tool_choice=tool_choice)
+
+    async def filler(self):
+        """Called when a tool is about to run. Silence sounds like a dropped call."""
+        if not self._spoke:
+            self._spoke = True
+            await self._send(VOICE_FILLER)
+
+    async def finish(self):
+        await self._send("", complete=True)
+
+
+class _FillerBackend:
+    """
+    Speaks the filler just before a tool really runs. A proposal never reaches the backend,
+    so it gets no filler: a caller's "ok" to "One moment..." must not look like a "yes".
+    """
+
+    def __init__(self, backend, reply: _VoiceReply):
+        self._backend, self._reply = backend, reply
+
+    async def run(self, tool: str, args: dict, customer_id: str, idempotency_key: str) -> dict:
+        await self._reply.filler()
+        return await self._backend.run(tool, args, customer_id, idempotency_key)
 
 
 # === Knowledge base ===
@@ -867,19 +949,30 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                     # Build messages: system + history + current user message
                     system_prompt = get_system_prompt()
                     out = ws
+                    tools = _offered_tools() if last_user_msg else []
                     if KB_ENABLED and last_user_msg:
                         passages = await _retrieve_passages(last_user_msg, history)
-                        system_prompt += "\n\n" + build_kb_instructions(passages, voice=True)
+                        system_prompt += "\n\n" + build_kb_instructions(
+                            passages, voice=True, tools_available=bool(tools))
                         out = _CitationStrippingWS(ws)  # never speak "[1]", even if the LLM writes it
                     messages = [{"role": "system", "content": system_prompt}]
                     messages.extend(history)
                     messages.append({"role": "user", "content": prompt})
 
-                    response = await generate_response_streaming(
-                        messages,
-                        out,
-                        response_id
-                    )
+                    if tools:
+                        reply = _VoiceReply(out, response_id)
+                        runner = _tool_runner(_FillerBackend(_get_tool_backend(), reply), tools,
+                                              turn_id=_voice_turn_id(call_id, transcript))
+                        await run_turn(messages, tools, reply.complete, runner,
+                                       customer_id=customer_id, domain=DOMAIN)
+                        await reply.finish()
+                        response = reply.text
+                    else:
+                        response = await generate_response_streaming(
+                            messages,
+                            out,
+                            response_id
+                        )
                     if out is not ws:
                         response = strip_citations(response)  # save what was actually spoken
 

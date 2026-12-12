@@ -1,0 +1,212 @@
+"""
+Tools in voice calls (design 4, step 4).
+
+- A streamed reply can contain a tool call in fragments: they are collected,
+  and never spoken.
+- A filler line is spoken once, only when a tool really runs (not for a
+  proposal: "ok" after "One moment..." must not look like a confirmation).
+- A turn = what the caller said since the agent last spoke. Retell may ask
+  for several replies to the same speech and discards the older ones, so a
+  repeated request must never count as a new "yes".
+
+Fake socket, scripted LLM, in-memory action store: no network, no keys.
+
+Run: python -m unittest discover -s tests
+"""
+import json
+import os
+import sys
+import unittest
+from unittest import mock
+
+import httpx
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.dirname(__file__))  # for test_history_dedup.FakeWS
+
+for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "N8N_WEBHOOK_BASE"):
+    os.environ[_k] = ""
+
+from aiohttp.test_utils import make_mocked_request  # noqa: E402
+
+from retell import llm, server  # noqa: E402
+from retell.tools.actions import MemoryActionStore  # noqa: E402
+from retell.tools.backends import DemoBackend  # noqa: E402
+
+from test_history_dedup import FakeWS  # noqa: E402
+
+QUOTE = {"items": [{"product_code": "OIL-SF-5L", "quantity": 200}],
+         "destination_country": "Nigeria", "incoterm": "CIF"}
+
+
+class StreamCompletionTest(unittest.IsolatedAsyncioTestCase):
+    async def stream(self, deltas, **kwargs):
+        lines = [f"data: {json.dumps({'choices': [{'delta': d}]})}\n\n" for d in deltas]
+        lines += ['data: {"choices": []}\n\n', "data: [DONE]\n\n"]  # usage-style chunk with no choices
+        self.sent = {}
+
+        def handler(request):
+            self.sent = json.loads(request.content)
+            return httpx.Response(200, content="".join(lines).encode())
+
+        client, spoken = httpx.AsyncClient(transport=httpx.MockTransport(handler)), []
+
+        async def on_text(text):
+            spoken.append(text)
+
+        with mock.patch.object(llm, "OPENAI_API_KEY", "sk-test"), \
+                mock.patch.object(llm.httpx, "AsyncClient", lambda *a, **k: client):
+            msg = await llm.stream_completion([{"role": "user", "content": "hi"}], on_text=on_text, **kwargs)
+        return msg, spoken
+
+    async def test_text_is_passed_on_as_it_arrives(self):
+        msg, spoken = await self.stream([{"role": "assistant", "content": ""}, {"content": "Hel"}, {"content": "lo"}])
+        self.assertEqual(spoken, ["Hel", "lo"])
+        self.assertEqual(msg["content"], "Hello")
+        self.assertNotIn("tool_calls", msg)
+        self.assertNotIn("tools", self.sent)
+
+    async def test_tool_call_fragments_are_joined_and_never_spoken(self):
+        msg, spoken = await self.stream([
+            {"tool_calls": [{"index": 0, "id": "a", "type": "function",
+                             "function": {"name": "track_shipment", "arguments": ""}}]},
+            {"tool_calls": [{"index": 0, "function": {"arguments": '{"refer'}}]},
+            {"tool_calls": [{"index": 1, "id": "b", "type": "function",
+                             "function": {"name": "escalate_to_human", "arguments": "{}"}}]},
+            {"tool_calls": [{"index": 0, "function": {"arguments": 'ence": "SHP-48213"}'}}]},
+        ], tools=[{"type": "function"}], tool_choice="none")
+        self.assertEqual(spoken, [])
+        self.assertEqual([c["id"] for c in msg["tool_calls"]], ["a", "b"])
+        self.assertEqual(json.loads(msg["tool_calls"][0]["function"]["arguments"]), {"reference": "SHP-48213"})
+        self.assertEqual(self.sent["tool_choice"], "none")
+
+
+class VoiceTurnIdTest(unittest.TestCase):
+    def turn(self, *roles):
+        return server._voice_turn_id("call1", [{"role": r, "content": "x"} for r in roles])
+
+    def test_same_speech_is_the_same_turn(self):
+        self.assertEqual(self.turn("agent", "user"), self.turn("agent", "user"))
+
+    def test_more_speech_before_the_agent_replies_is_the_same_turn(self):
+        self.assertEqual(self.turn("agent", "user"), self.turn("agent", "user", "user"))
+
+    def test_speech_after_the_agent_is_a_new_turn(self):
+        self.assertNotEqual(self.turn("agent", "user"), self.turn("agent", "user", "agent", "user"))
+
+    def test_other_call_is_another_turn(self):
+        self.assertNotEqual(self.turn("user"), server._voice_turn_id("call2", [{"role": "user", "content": "x"}]))
+
+
+class CountingBackend(DemoBackend):
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    async def run(self, tool, args, customer_id, idempotency_key):
+        self.calls.append((tool, customer_id))
+        return await super().run(tool, args, customer_id, idempotency_key)
+
+
+def asks(name, args, text=""):
+    return (text, [{"id": "call_1", "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(args)}}])
+
+
+def says(text):
+    return (text, None)
+
+
+class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.rows, self.requests, self.script = [], [], []
+        self.store, self.backend = MemoryActionStore(), CountingBackend()
+
+        async def stream_completion(messages, on_text, tools=None, tool_choice="auto"):
+            self.requests.append({"messages": [dict(m) for m in messages], "tools": tools})
+            text, calls = self.script.pop(0)
+            for word in text.split(" ") if text else []:
+                await on_text(word if word == text.split(" ")[0] else " " + word)
+            msg = {"role": "assistant", "content": text or None}
+            return {**msg, "tool_calls": calls} if calls else msg
+
+        async def noop(*a, **k):
+            return None
+
+        for name, value in {
+            "LLM_WS_SECRET": "s3cret", "KB_ENABLED": False, "TOOLS_ENABLED": True,
+            "stream_completion": stream_completion,
+            "_get_tool_backend": lambda: self.backend, "_get_action_store": lambda: self.store,
+            "save_message": lambda cid, role, msg, channel="voice": self.rows.append((role, msg)),
+            "get_customer_messages": lambda cid: [], "get_call_mapping": lambda c: "c_" + "V" * 22,
+            "delete_call_mapping": lambda c: True, "start_conversation": lambda *a, **k: None,
+            "track_message": lambda *a, **k: None, "_process_intents": noop,
+        }.items():
+            patcher = mock.patch.object(server, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    async def call(self, *transcripts):
+        """One response_required per transcript. Returns the spoken text of each reply."""
+        ws = FakeWS([{"interaction_type": "response_required", "response_id": i, "transcript": [
+            {"role": r, "content": c} for r, c in t]} for i, t in enumerate(transcripts)])
+        with mock.patch.object(server.web, "WebSocketResponse", lambda *a, **k: ws):
+            await server.llm_websocket(make_mocked_request(
+                "GET", "/llm-websocket/s3cret/call1", match_info={"secret": "s3cret", "call_id": "call1"}))
+        self.events = [json.loads(s) for s in ws.sent]
+        for i in range(len(transcripts)):
+            done = [e["content_complete"] for e in self.events if e["response_id"] == i]
+            self.assertEqual((done.count(True), done[-1]), (1, True))  # completed exactly once, at the end
+        return ["".join(e["content"] for e in self.events if e["response_id"] == i) for i in range(len(transcripts))]
+
+    async def test_filler_then_answer_and_only_the_answer_is_saved(self):
+        self.script = [asks("track_shipment", {"reference": "SHP-48213"}), says("It is at sea.")]
+        spoken = await self.call([("user", "where is SHP-48213")])
+        self.assertEqual(spoken, [f"{server.VOICE_FILLER} It is at sea."])
+        self.assertEqual(self.backend.calls, [("track_shipment", "c_" + "V" * 22)])
+        self.assertEqual(self.rows[-1], ("agent", "It is at sea."))
+
+    async def test_filler_is_spoken_once_per_reply(self):
+        self.script = [asks("track_shipment", {"reference": "SHP-48213"}),
+                       asks("track_shipment", {"reference": "SHP-51907"}), says("Both found.")]
+        spoken = await self.call([("user", "where are SHP-48213 and SHP-51907")])
+        self.assertEqual(spoken[0].count(server.VOICE_FILLER), 1)
+
+    async def test_no_filler_when_the_model_already_spoke(self):
+        self.script = [asks("track_shipment", {"reference": "SHP-48213"}, "Let me look."), says("It is at sea.")]
+        self.assertEqual(await self.call([("user", "where is SHP-48213")]), ["Let me look. It is at sea."])
+
+    async def test_no_tool_means_no_filler(self):
+        self.script = [says("Hello there.")]
+        self.assertEqual(await self.call([("user", "hi")]), ["Hello there."])
+
+    async def test_proposal_has_no_filler_then_yes_runs_once(self):
+        ask, sent = "Quote for 200 cartons to Nigeria. Shall I send it?", "Sent."
+        self.script = [asks("request_quote", QUOTE), says(ask), asks("request_quote", QUOTE), says(sent)]
+        first = [("user", "quote me 200 cartons")]
+        spoken = await self.call(first, first + [("agent", ask), ("user", "yes")])
+        self.assertEqual(spoken, [ask, f"{server.VOICE_FILLER} {sent}"])
+        self.assertEqual(len(self.backend.calls), 1)
+
+    async def test_repeated_request_for_the_same_speech_is_not_a_yes(self):
+        self.script = [asks("request_quote", QUOTE), says("Shall I send it?")] * 2
+        # The first reply was discarded (the caller kept talking), so the agent never spoke
+        await self.call([("user", "quote me 200 cartons")],
+                        [("user", "quote me 200 cartons"), ("user", "to Nigeria, CIF, yes")])
+        self.assertEqual(self.backend.calls, [])
+        self.assertEqual(json.loads(self.requests[-1]["messages"][-1]["content"])["status"], "waiting_for_customer")
+
+    async def test_citations_are_still_stripped(self):
+        async def passages(*a):
+            return []
+
+        self.script = [asks("track_shipment", {"reference": "SHP-48213"}), says("It is at sea [1].")]
+        with mock.patch.object(server, "KB_ENABLED", True), mock.patch.object(server, "_retrieve_passages", passages):
+            spoken = await self.call([("user", "where is SHP-48213")])
+        self.assertEqual(spoken, [f"{server.VOICE_FILLER} It is at sea."])
+        self.assertEqual(self.rows[-1], ("agent", "It is at sea."))
+        self.assertIn("tools for live data", self.requests[0]["messages"][0]["content"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -125,6 +125,34 @@ async def generate_response_streaming(messages: list, ws, response_id: int) -> s
     Raises:
         RuntimeError: If API key not set or API call fails
     """
+    async def send(text: str):
+        await ws.send_str(json.dumps({
+            "response_id": response_id,
+            "content": text,
+            "content_complete": False
+        }))
+
+    msg = await stream_completion(messages, on_text=send)
+
+    # Send completion signal to Retell
+    await ws.send_str(json.dumps({
+        "response_id": response_id,
+        "content": "",
+        "content_complete": True
+    }))
+
+    return msg["content"] or ""
+
+
+async def stream_completion(messages: list, on_text, tools: Optional[list] = None,
+                            tool_choice: str = "auto") -> dict:
+    """
+    One streaming chat completion. Text goes to `await on_text(chunk)` as it
+    arrives. Tool calls arrive in fragments, keyed by index: they are joined
+    and returned, never passed to on_text, so they can't be spoken.
+
+    Returns the same assistant message dict as chat_completion.
+    """
     if not OPENAI_API_KEY:
         raise RuntimeError("OPENAI_API_KEY is not set")
 
@@ -138,8 +166,12 @@ async def generate_response_streaming(messages: list, ws, response_id: int) -> s
         "max_tokens": MAX_TOKENS,
         "stream": True
     }
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = tool_choice
 
     full_response = ""
+    tool_calls: dict = {}  # index -> tool call being assembled
 
     # Use a fresh client for streaming to avoid connection issues
     async with httpx.AsyncClient() as client:
@@ -167,30 +199,27 @@ async def generate_response_streaming(messages: list, ws, response_id: int) -> s
 
                     try:
                         data = json.loads(data_str)
-                        delta = data.get("choices", [{}])[0].get("delta", {})
-                        content = delta.get("content", "")
-
-                        if content:
-                            full_response += content
-                            # Stream this chunk to Retell
-                            await ws.send_str(json.dumps({
-                                "response_id": response_id,
-                                "content": content,
-                                "content_complete": False
-                            }))
                     except json.JSONDecodeError:
                         continue
+                    delta = (data.get("choices") or [{}])[0].get("delta") or {}
+                    for part in delta.get("tool_calls") or []:
+                        call = tool_calls.setdefault(part["index"], {
+                            "id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                        call["id"] = part.get("id") or call["id"]
+                        fn = part.get("function") or {}
+                        call["function"]["name"] += fn.get("name") or ""
+                        call["function"]["arguments"] += fn.get("arguments") or ""
+                    content = delta.get("content")
+                    if content:
+                        full_response += content
+                        await on_text(content)
 
         except httpx.TimeoutException:
             raise RuntimeError("OpenAI streaming request timed out")
         except httpx.RequestError as e:
             raise RuntimeError(f"OpenAI streaming request failed: {e}")
 
-    # Send completion signal to Retell
-    await ws.send_str(json.dumps({
-        "response_id": response_id,
-        "content": "",
-        "content_complete": True
-    }))
-
-    return full_response
+    msg = {"role": "assistant", "content": full_response or None}
+    if tool_calls:
+        msg["tool_calls"] = [tool_calls[i] for i in sorted(tool_calls)]
+    return msg
