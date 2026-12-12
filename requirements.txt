@@ -2,3 +2,4 @@ aiohttp
 httpx
 supabase
 numpy
+langgraph==1.2.25

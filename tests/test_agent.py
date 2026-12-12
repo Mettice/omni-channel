@@ -7,6 +7,7 @@ A fake LLM returns scripted replies; a fake backend records calls. No network.
 
 Run: python -m unittest discover -s tests
 """
+import asyncio
 import json
 import os
 import sys
@@ -23,7 +24,7 @@ for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "
 from aiohttp.test_utils import make_mocked_request  # noqa: E402
 
 from retell import llm, server, sessions  # noqa: E402
-from retell.agent import MAX_TOOL_ROUNDS, run_turn  # noqa: E402
+from retell.agent import AGENT_GRAPH, MAX_TOOL_ROUNDS, AgentState, run_turn  # noqa: E402
 from retell.kb.prompting import DONT_KNOW, DONT_KNOW_OFFER, build_kb_instructions  # noqa: E402
 from retell.tools.actions import MemoryActionStore  # noqa: E402
 from retell.tools.backends import DemoBackend  # noqa: E402
@@ -153,6 +154,46 @@ class RunTurnTest(unittest.IsolatedAsyncioTestCase):
         model = ScriptedLLM(asks(tool_call("track_shipment", {"reference": "SHP-48213"})), says("ok"))
         await run_turn(msgs, READ_TOOLS, model, RecordingBackend(), customer_id="c", domain="fmcg")
         self.assertEqual(msgs, BASE)
+
+    async def test_tool_calls_after_the_last_round_are_ignored(self):
+        call = asks(tool_call("track_shipment", {"reference": "SHP-48213"}))
+        backend = RecordingBackend()
+        reply = await self.run_with(ScriptedLLM(*[call] * (MAX_TOOL_ROUNDS + 1)), backend)  # ignores "none"
+        self.assertEqual(len(backend.calls), MAX_TOOL_ROUNDS)
+        self.assertEqual(reply.text, "")
+
+    async def test_a_model_failure_reaches_the_caller_unchanged(self):
+        async def down(*a):
+            raise RuntimeError("OpenAI is down")
+
+        with self.assertRaisesRegex(RuntimeError, "^OpenAI is down$"):
+            await self.run_with(down, RecordingBackend())
+
+    async def test_customers_at_the_same_moment_never_mix(self):
+        async def one(customer):
+            async def model(messages, tools, choice):
+                await asyncio.sleep(0)  # let the other customers run in between
+                if messages[-1]["role"] == "tool":
+                    return says(f"for {customer}")
+                return asks(tool_call("track_shipment", {"reference": "SHP-48213"}))
+
+            backend = RecordingBackend()
+            reply = await run_turn(list(BASE), READ_TOOLS, model, backend, customer_id=customer, domain="fmcg")
+            return reply.text, [c[2] for c in backend.calls], len(reply.tools_used)
+
+        names = [f"c{i}" for i in range(20)]
+        self.assertEqual(await asyncio.gather(*map(one, names)), [(f"for {n}", [n], 1) for n in names])
+
+
+class AgentGraphTest(unittest.TestCase):
+    def test_the_graph_is_a_loop_between_model_and_tools(self):
+        edges = {(e.source, e.target, e.conditional) for e in AGENT_GRAPH.get_graph().edges}
+        self.assertEqual(edges, {("__start__", "model", False), ("model", "tools", True),
+                                 ("model", "__end__", True), ("tools", "model", False)})
+
+    def test_identity_is_not_part_of_the_state(self):
+        # The model shapes the state, and it will be saved later. Who the customer is comes from the server
+        self.assertEqual(set(AgentState.__annotations__), {"messages", "tools_used", "rounds"})
 
 
 class KBRuleWithToolsTest(unittest.TestCase):
