@@ -7,6 +7,7 @@ so they need no network and no API keys.
 
 Run: python -m unittest discover -s tests
 """
+import asyncio
 import json
 import os
 import sys
@@ -60,8 +61,17 @@ class FakeWS:
         return self._gen()
 
     async def _gen(self):
+        """Like a patient caller: waits for each reply to end before the next event."""
         for m in self._events:
             yield m
+            event = json.loads(m.data)
+            if event["interaction_type"] in ("response_required", "reminder_required"):
+                await asyncio.wait_for(self._completed(event["response_id"]), 5)
+
+    async def _completed(self, response_id):
+        while not any(e.get("response_id") == response_id and e.get("content_complete")
+                      for e in map(json.loads, self.sent)):
+            await asyncio.sleep(0.001)
 
     async def send_str(self, s):
         self.sent.append(s)

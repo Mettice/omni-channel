@@ -216,13 +216,13 @@ class ReconnectTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_call_that_came_back_is_not_forgotten_by_the_old_timer(self):
         self.answers = [TERMS]
-        with mock.patch.object(server, "RECONNECT_WINDOW", 0.1):
+        with mock.patch.object(server, "RECONNECT_WINDOW", 0.3):
             ws = await self.connect()
             await self.reply(ws, 0)
             await self.ask(ws, 1, ("agent", HELLO), ("user", "quote me 200 cartons"))
             await self.drop(ws)
             ws = await self.connect()  # keep it: an unused connection is closed
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.5)
         self.assertEqual(self.remembered(), (True, True))
 
     async def test_another_call_is_greeted_and_shares_nothing(self):

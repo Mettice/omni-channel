@@ -169,7 +169,11 @@ sequenceDiagram
 
 **How long the caller waits** (`retell/latency.py`). Each reply logs four times, from the moment Retell asks: `ready` (history loaded, words saved), `first words` (the first sentence, perhaps only "One moment, let me check that."), `answer` (the first sentence of the real answer) and `done`. When the call ends, one line gives the typical wait (p50) and the slow ones (p95). The server can't see when the caller stopped speaking or when the voice started, so it also asks Retell for its own end-to-end numbers about 10 seconds after the call.
 
-**One thing to notice:** the streaming call is awaited inside the `async for msg in ws` loop. While a reply is streaming, the server can't read the next Retell event. So if the caller interrupts (barge-in), the old answer keeps streaming until it's done.
+**When the caller speaks over the bot** (`_stop_reply` in `server.py`). Each reply is its own task, so the server keeps reading Retell's events while it answers. Retell asks for a new reply when the caller speaks again, and throws older replies away. The server then stops the old one: it isn't finished, saved or measured, and an open question stays open. Hanging up does the same.
+
+A quote or ticket that is being sent is the exception: it always runs to the end, and the next reply waits for it. If the same speech asks for the same quote again ("yes"... "please"), it gets the first result instead of a second quote.
+
+A reply that was already sent in full is still saved in full, even if the caller cut it off while it was being spoken. Inside the call this doesn't matter, because the model sees Retell's transcript. A later chat can still read it.
 
 ### 3c. The conversation graph — `retell/graph.py`
 

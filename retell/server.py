@@ -5,6 +5,7 @@ Main entry point for the aiohttp server with HTTP and WebSocket endpoints.
 """
 import json
 import asyncio
+import contextlib
 import hmac
 import os
 import re
@@ -59,7 +60,7 @@ try:
     from .graph import ChatContext, forget, run_chat_turn
     from .handoff import voice_turns
     from .latency import ReplyClock, summary as latency_summary
-    from .tools.actions import ActionRunner, action_store_from_env
+    from .tools.actions import ActionRunner, action_store_from_env, args_hash
     from .tools.backends import DemoBackend, SupabaseBackend
     from .tools.registry import tools_for
     from .kb.prompting import CitationStripper, cited_sources, is_dont_know, strip_citations
@@ -116,7 +117,7 @@ except ImportError:
     from graph import ChatContext, forget, run_chat_turn
     from handoff import voice_turns
     from latency import ReplyClock, summary as latency_summary
-    from tools.actions import ActionRunner, action_store_from_env
+    from tools.actions import ActionRunner, action_store_from_env, args_hash
     from tools.backends import DemoBackend, SupabaseBackend
     from tools.registry import tools_for
     from kb.prompting import CitationStripper, cited_sources, is_dont_know, strip_citations
@@ -658,10 +659,39 @@ def _can_escalate(tools: list) -> bool:
     return any(t.name == "escalate_to_human" for t in tools)
 
 
-def _tool_runner(backend, tools: list, turn_id: str, customer_words=None):
+class _CallRunner(ActionRunner):
+    """
+    A reply in a call can be stopped at any moment. A write still runs to the end, and if the same
+    speech asks for it again, it gets the same result: the caller never heard the first one.
+    """
+
+    def __init__(self, *args, call, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._call = call
+
+    async def run(self, tool: str, args: dict, customer_id: str, idempotency_key: str) -> dict:
+        if self.tools[tool].kind == "read":
+            return await super().run(tool, args, customer_id, idempotency_key)
+        key = (self.turn_id, tool, args_hash(args))
+        if key in self._call.sent:
+            return self._call.sent[key]
+        self._call.writing = asyncio.create_task(self._write(key, super().run(tool, args, customer_id, idempotency_key)))
+        return await asyncio.shield(self._call.writing)
+
+    async def _write(self, key: tuple, write) -> dict:
+        result = await write
+        # Sent, or perhaps sent ("reference"). Anything else, a question or an error, can be tried again
+        if result.get("status") in ("submitted", "escalated") or "reference" in result:
+            self._call.sent[key] = result
+        return result
+
+
+def _tool_runner(backend, tools: list, turn_id: str, customer_words=None, call=None):
     store = _get_action_store()
     if not store:
         return backend
+    if call:
+        return _CallRunner(backend, store, tools, turn_id=turn_id, call=call)
     return ActionRunner(backend, store, tools, turn_id=turn_id, customer_words=customer_words)
 
 
@@ -911,6 +941,9 @@ class _Call:
     waits: list[dict] = field(default_factory=list)  # how long each reply took (latency.py)
     ws: web.WebSocketResponse | None = None  # the newest connection
     expiry: asyncio.TimerHandle | None = None
+    reply: asyncio.Task | None = None  # being generated now
+    writing: asyncio.Task | None = None  # a quote or ticket being sent
+    sent: dict = field(default_factory=dict)  # results of quotes already sent, by turn
 
 
 CALLS: dict[str, _Call] = {}
@@ -985,6 +1018,110 @@ async def _log_retell_latency(call_id: str) -> None:
         logger.warning(f"Retell has no latency numbers for call {call_id}")
     except Exception as e:
         logger.warning(f"Could not read Retell's latency for call {call_id}: {type(e).__name__}")
+
+
+async def _stop_reply(call: _Call) -> None:
+    """
+    Stop the reply in progress: the caller has spoken again, or hung up. It isn't saved. A quote
+    or ticket that is being sent is never cut off; wait for it, so the next reply knows its result.
+    """
+    if call.reply and not call.reply.done():
+        call.reply.cancel()
+        await asyncio.wait([call.reply])
+        logger.info("Stopped an outdated reply")
+    if call.writing and not call.writing.done():
+        await asyncio.wait([call.writing])
+
+
+async def _reply_to(ws, call_id: str, call: _Call, data: dict, greeting: str) -> None:
+    """Answer one request from Retell. Runs beside the read loop, which stops it when it is outdated."""
+    try:
+        clock = ReplyClock()
+        response_id = data.get("response_id", 0)
+        silent = data["interaction_type"] == "reminder_required"  # the caller has gone quiet
+        # Ensure we have a customer_id
+        if not call.customer_id:
+            call.customer_id = call_id
+            logger.warning(f"customer_id not set, using call_id: {call_id}")
+        customer_id = call.customer_id
+
+        if call.earlier is None:  # no call_details
+            call.earlier = _begin_call(customer_id, greeting)
+
+        transcript = [{**t, "content": sanitize_message(t.get("content") or "")}
+                      for t in data.get("transcript", [])]
+        for t in transcript:
+            if t.get("role") != "user":  # the model must see SHP-48213, not "S H P, 4 8 2 1 3"
+                t["content"] = written(t["content"], call.spoken)
+        heard, said = voice_turns(transcript)
+        request_start = time.time()
+
+        # Find the last user message
+        last_user_msg = ""
+        for t in reversed(transcript):
+            if t.get("role") == "user":
+                last_user_msg = t.get("content", "")
+                break
+
+        # Asked for a reply before the caller spoke. A new request discards older replies,
+        # so the first greeting may not have been heard: say it again.
+        if not last_user_msg and not silent:
+            await stream_text_to_retell(ws, greeting, response_id)
+            return
+
+        if not silent:
+            save_message(customer_id, "user", last_user_msg)
+            track_message(customer_id, "user", "voice")
+
+        logger.info(f"Generating response for {customer_id} ({len(said)} characters)")
+
+        search = KB_ENABLED and not silent
+        out = _SpeakingWS(ws, call.spoken, clock)
+        tools = _offered_tools() if not silent else []
+        reply = _VoiceReply(out, response_id)
+        turn_id = _voice_turn_id(call_id, transcript)
+        runner = _tool_runner(_FillerBackend(_get_tool_backend(), reply), tools,
+                              turn_id=turn_id, call=call) if tools else None
+        clock.mark("ready")
+        # `said` is empty when the caller said nothing new: repeating an old "yes" after
+        # a new question would look like the answer to it
+        turn = await run_chat_turn(heard, said, ChatContext(
+            customer_id=customer_id, domain=DOMAIN, system_prompt=get_system_prompt(voice=True),
+            tools=tools, can_escalate=_can_escalate(tools), runner=runner,
+            complete=reply.complete,
+            plain=reply.complete_plain,
+            retrieve=_retrieve_passages if search else None,
+            thread_id=f"call:{call_id}", turn_id=turn_id, voice=reply),
+            earlier=call.earlier, silent=silent, last_reply=call.last_reply)
+        await reply.finish(end_call=turn.get("end_call", False))
+        if silent:
+            return  # not part of the conversation: nothing to save
+        clock.mark("done")
+        call.waits.append(clock.ms)
+        logger.info(f"Latency: {clock}")
+        response = turn["response"]
+        if search:
+            response = strip_citations(response)
+        call.last_reply = response
+
+        # Calculate response time
+        response_time_ms = (time.time() - request_start) * 1000
+
+        sentences, words, questions = turn_size(response)
+        logger.info(f"Reply: {sentences} sentences, {words} words, {questions} questions, "
+                    f"stage: {turn.get('stage', 'unchanged')}")
+        save_message(customer_id, "agent", response)
+        track_message(customer_id, "agent", "voice", response_time_ms=response_time_ms)
+
+        # Process intents using hybrid detection
+        asyncio.create_task(_process_intents(customer_id, last_user_msg, "voice"))
+
+    except Exception as e:
+        logger.error(f"Streaming error: {e}")
+        # Fallback: stream an error message
+        fallback = "I apologize, I'm having trouble right now. Please try again."
+        with contextlib.suppress(ConnectionError):  # the caller may be gone
+            await stream_text_to_retell(ws, fallback, response_id)
 
 
 async def llm_websocket(request: web.Request) -> web.StreamResponse:
@@ -1065,95 +1202,14 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                 continue
 
             if interaction_type in ("response_required", "reminder_required"):
-                clock = ReplyClock()
-                silent = interaction_type == "reminder_required"  # the caller has gone quiet
-                # Ensure we have a customer_id
-                if not call.customer_id:
-                    call.customer_id = call_id
-                    logger.warning(f"customer_id not set, using call_id: {call_id}")
-                customer_id = call.customer_id
-
-                if call.earlier is None:  # no call_details
-                    call.earlier = _begin_call(customer_id, greeting)
-
-                transcript = [{**t, "content": sanitize_message(t.get("content") or "")}
-                              for t in data.get("transcript", [])]
-                for t in transcript:
-                    if t.get("role") != "user":  # the model must see SHP-48213, not "S H P, 4 8 2 1 3"
-                        t["content"] = written(t["content"], call.spoken)
-                heard, said = voice_turns(transcript)
-                request_start = time.time()
-
-                # Find the last user message
-                last_user_msg = ""
-                for t in reversed(transcript):
-                    if t.get("role") == "user":
-                        last_user_msg = t.get("content", "")
-                        break
-
-                # Asked for a reply before the caller spoke. A new request discards older replies,
-                # so the first greeting may not have been heard: say it again.
-                if not last_user_msg and not silent:
-                    await stream_text_to_retell(ws, greeting, response_id)
-                    continue
-
-                if not silent:
-                    save_message(customer_id, "user", last_user_msg)
-                    track_message(customer_id, "user", "voice")
-
-                logger.info(f"Generating response for {customer_id} ({len(said)} characters)")
-
-                try:
-                    search = KB_ENABLED and not silent
-                    out = _SpeakingWS(ws, call.spoken, clock)
-                    tools = _offered_tools() if not silent else []
-                    reply = _VoiceReply(out, response_id)
-                    turn_id = _voice_turn_id(call_id, transcript)
-                    runner = _tool_runner(_FillerBackend(_get_tool_backend(), reply), tools,
-                                          turn_id=turn_id) if tools else None
-                    clock.mark("ready")
-                    # `said` is empty when the caller said nothing new: repeating an old "yes" after
-                    # a new question would look like the answer to it
-                    turn = await run_chat_turn(heard, said, ChatContext(
-                        customer_id=customer_id, domain=DOMAIN, system_prompt=get_system_prompt(voice=True),
-                        tools=tools, can_escalate=_can_escalate(tools), runner=runner,
-                        complete=reply.complete,
-                        plain=reply.complete_plain,
-                        retrieve=_retrieve_passages if search else None,
-                        thread_id=f"call:{call_id}", turn_id=turn_id, voice=reply),
-                        earlier=call.earlier, silent=silent, last_reply=call.last_reply)
-                    await reply.finish(end_call=turn.get("end_call", False))
-                    if silent:
-                        continue  # not part of the conversation: nothing to save
-                    clock.mark("done")
-                    call.waits.append(clock.ms)
-                    logger.info(f"Latency: {clock}")
-                    response = turn["response"]
-                    if search:
-                        response = strip_citations(response)
-                    call.last_reply = response
-
-                    # Calculate response time
-                    response_time_ms = (time.time() - request_start) * 1000
-
-                    sentences, words, questions = turn_size(response)
-                    logger.info(f"Reply: {sentences} sentences, {words} words, {questions} questions, "
-                                f"stage: {turn.get('stage', 'unchanged')}")
-                    save_message(customer_id, "agent", response)
-                    track_message(customer_id, "agent", "voice", response_time_ms=response_time_ms)
-
-                    # Process intents using hybrid detection
-                    asyncio.create_task(_process_intents(customer_id, last_user_msg, "voice"))
-
-                except Exception as e:
-                    logger.error(f"Streaming error: {e}")
-                    # Fallback: stream an error message
-                    fallback = "I apologize, I'm having trouble right now. Please try again."
-                    await stream_text_to_retell(ws, fallback, response_id)
+                await _stop_reply(call)  # Retell discards older replies as soon as it asks for a new one
+                call.reply = asyncio.create_task(_reply_to(ws, call_id, call, data, greeting))
 
     except Exception as e:
         logger.error(f"WebSocket error: {e}", exc_info=True)
     finally:
+        if call.ws is ws:  # otherwise the reply belongs to a newer connection
+            await _stop_reply(call)
         await _leave_call(call_id, call, ws)
         await ws.close()
 

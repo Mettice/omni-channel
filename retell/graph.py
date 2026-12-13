@@ -24,6 +24,7 @@ ChatState is what the steps fill in. ChatContext is what the server fixes for
 this one turn: who the customer is, what they may use, and the functions
 that reach the outside world (so tests can pass fakes).
 """
+import asyncio
 import time
 from dataclasses import dataclass
 from typing import Annotated, Any, Callable, Optional, TypedDict
@@ -254,14 +255,17 @@ async def forget(thread_id: str) -> None:
 
 async def run_chat_turn(history: list, message: str, context: ChatContext, earlier: list = (),
                         silent: bool = False, last_reply: str = "") -> ChatState:
-    state: ChatState = {}
     try:
         state = await CHAT_GRAPH.ainvoke(
             {"earlier": list(earlier), "history": history, "message": message, "silent": silent,
              "last_reply": last_reply}, context=context,
             config={"configurable": {"thread_id": context.thread_id}},
             durability="exit")  # save once, at the end: the default also saves the input, so the message
-        return state
-    finally:
-        if not state.get("open"):
-            await forget(context.thread_id)
+    except asyncio.CancelledError:
+        raise  # the caller spoke again: this turn never counted, so a question from before is still open
+    except BaseException:
+        await forget(context.thread_id)
+        raise
+    if not state.get("open"):
+        await forget(context.thread_id)
+    return state
