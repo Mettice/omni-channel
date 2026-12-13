@@ -23,7 +23,9 @@ for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "
     os.environ[_k] = ""
 
 from retell import server  # noqa: E402
-from retell.tools.backends import DemoBackend, SupabaseBackend  # noqa: E402
+from retell.handoff import Handoff, open_ticket  # noqa: E402
+from retell.tools.actions import ActionRunner, MemoryActionStore  # noqa: E402
+from retell.tools.backends import DemoBackend, SupabaseBackend, _ref  # noqa: E402
 from retell.tools.registry import tools_for  # noqa: E402
 
 LATE = {"mode": "sea", "route": "Rotterdam to Lagos", "status": "at sea",
@@ -84,13 +86,6 @@ class SupabaseBackendTest(unittest.IsolatedAsyncioTestCase):
             await self.track(httpx.Response(403, json=denied))
         self.assertIn("42501", logs.output[0])  # says which setup step is missing
 
-    async def test_quotes_and_tickets_are_not_pretended(self):
-        """Saving them comes with step 8-2. Until then: an honest no."""
-        for tool in ("request_quote", "escalate_to_human"):
-            result = await self.backend(httpx.Response(200, json=[])).run(tool, {}, "c_ana", "k")
-            self.assertIn("error", result)
-            self.assertEqual(self.requests, [])
-
     async def test_without_keys_the_tool_says_it_is_not_available(self):
         with self.assertLogs("omni", "ERROR"):
             result = await SupabaseBackend("", "").run("track_shipment", {"reference": "SHP-48213"}, "c", "k")
@@ -108,6 +103,159 @@ class SupabaseBackendTest(unittest.IsolatedAsyncioTestCase):
     def test_it_is_chosen_by_the_setting(self):
         with mock.patch.object(server, "TOOL_BACKEND", "supabase"), mock.patch.object(server, "_tool_backend", None):
             self.assertIsInstance(server._get_tool_backend(), SupabaseBackend)
+
+
+QUOTE = {"items": [{"product_code": "OIL-SF-5L", "quantity": 200}], "destination_country": "Nigeria",
+         "incoterm": "CIF"}
+TICKET = {"reason": "complaint", "summary": "Pallet arrived wet", "contact": "ana@example.com"}
+
+
+class FakeProject:
+    """The two tables a save touches, with the unique rules of migration 005, behind the real client."""
+
+    def __init__(self):
+        self.saved, self.inserts = [], 0
+        self.plan = []  # what happens to the next inserts: "lost" = saved but no answer, or an exception/response
+        self.lookup_fails = self.products_fail = False
+
+    def __call__(self, request):
+        table = request.url.path.rsplit("/", 1)[1]
+        if table == "products":
+            if self.products_fail:
+                raise httpx.ReadTimeout("slow")
+            self.product_query = dict(request.url.params)
+            wanted = request.url.params["code"].removeprefix("in.(").removesuffix(")").split(",")
+            return httpx.Response(200, json=[{"code": c} for c in wanted if c == "OIL-SF-5L"])
+        if request.method == "GET":
+            if self.lookup_fails:
+                raise httpx.ReadTimeout("slow")
+            key = request.url.params["idempotency_key"].removeprefix("eq.")
+            return httpx.Response(200, json=[{"reference": r["reference"]} for r in self.saved
+                                             if r["idempotency_key"] == key])
+        self.inserts += 1
+        step = self.plan.pop(0) if self.plan else None
+        if step not in (None, "lost"):
+            if isinstance(step, Exception):
+                raise step
+            return step
+        row = json.loads(request.content)
+        for column in ("reference", "idempotency_key"):
+            if any(r[column] == row[column] for r in self.saved):
+                return httpx.Response(409, json={"code": "23505", "message": "duplicate key value",
+                                                 "details": f"Key ({column})=({row[column]}) exists", "hint": None})
+        self.saved.append(row)
+        if step == "lost":
+            raise httpx.ReadTimeout("the answer got lost")
+        return httpx.Response(201, json=[row])
+
+
+class SavingTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.project = FakeProject()
+        network = httpx.Client(transport=httpx.MockTransport(self.project))
+        self.backend = SupabaseBackend(client=create_client(
+            "https://project.supabase.co", "sb_secret_test", ClientOptions(httpx_client=network)))
+
+    async def ticket(self, key="key-1"):
+        return await self.backend.run("escalate_to_human", TICKET, "c_ana", key)
+
+    async def test_a_quote_is_saved_for_the_team(self):
+        result = await self.backend.run("request_quote", QUOTE, "c_ana", "key-1")
+        self.assertEqual(result, {"status": "submitted", "quote_ref": _ref("Q", "key-1")})
+        self.assertEqual(self.project.saved, [{
+            "reference": result["quote_ref"], "idempotency_key": "key-1", "kind": "quote", "domain": "fmcg",
+            "customer_id": "c_ana", "details": QUOTE, "contact": ""}])
+
+    async def test_a_ticket_is_saved_with_the_contact_in_its_own_column(self):
+        result = await self.ticket()
+        self.assertEqual(result, {"status": "escalated", "ticket_ref": _ref("T", "key-1")})
+        [row] = self.project.saved
+        self.assertEqual((row["kind"], row["contact"]), ("ticket", "ana@example.com"))
+        self.assertEqual(row["details"], {"reason": "complaint", "summary": "Pallet arrived wet"})
+
+    async def test_an_unknown_or_retired_product_is_not_saved(self):
+        items = [*QUOTE["items"], {"product_code": "OIL-XX-9L", "quantity": 5}]
+        result = await self.backend.run("request_quote", {**QUOTE, "items": items}, "c_ana", "key-1")
+        self.assertEqual(result, {"error": "Unknown product code(s): OIL-XX-9L"})
+        self.assertEqual(self.project.product_query["active"].lower(), "eq.true")
+        self.assertEqual(self.project.saved, [])
+
+    async def test_the_same_request_twice_is_one_row(self):
+        self.assertEqual(await self.ticket(), await self.ticket())
+        self.assertEqual(len(self.project.saved), 1)
+
+    async def test_a_lost_answer_is_found_again(self):
+        """Saved, but the answer never came. Asking again with the same key settles it."""
+        self.project.plan = ["lost"]
+        self.assertEqual(await self.ticket(), {"status": "escalated", "ticket_ref": _ref("T", "key-1")})
+        self.assertEqual(len(self.project.saved), 1)
+
+    async def test_a_save_that_never_arrived_is_sent_again(self):
+        for lost in (httpx.ReadTimeout("slow"), httpx.Response(502, text="Bad gateway")):
+            with self.subTest(lost=lost):
+                self.setUp()
+                self.project.plan = [lost]
+                self.assertEqual((await self.ticket())["status"], "escalated")
+                self.assertEqual(len(self.project.saved), 1)
+
+    async def test_a_repeated_reference_gets_a_new_one(self):
+        taken = {"reference": _ref("T", "key-1"), "idempotency_key": "somebody else"}
+        self.project.saved.append(taken)
+        result = await self.ticket()
+        self.assertEqual(result["status"], "escalated")
+        self.assertRegex(result["ticket_ref"], r"^T-[0-9A-F]{6}$")
+        self.assertNotEqual(result["ticket_ref"], taken["reference"])
+        self.assertEqual(await self.ticket(), result)  # and the same request still finds its own row
+        self.assertEqual(len(self.project.saved), 2)
+
+    async def test_when_nobody_knows_the_customer_hears_that(self):
+        slow = httpx.ReadTimeout("slow")
+        for plan, lookup_fails in (([slow, slow], False), (["lost", slow], False), (["lost"], True),
+                                   ([slow, httpx.ConnectError("down")], False)):
+            with self.subTest(plan=plan, lookup_fails=lookup_fails), self.assertLogs("omni", "ERROR") as logs:
+                self.setUp()
+                self.project.plan, self.project.lookup_fails = list(plan), lookup_fails
+                result = await self.ticket()
+                self.assertIn("not known whether", result["error"])
+                self.assertEqual(result["reference"], _ref("T", "key-1"))
+                self.assertLessEqual(self.project.inserts, 2)  # a caller is waiting
+            self.assertNotIn("ana@example.com", "".join(logs.output))
+            self.assertNotIn("Pallet", "".join(logs.output))
+
+    async def test_when_it_was_surely_not_saved_the_customer_hears_that(self):
+        denied = httpx.Response(403, json={"code": "42501", "message": "permission denied", "details": None,
+                                           "hint": None})
+        for refused in (denied, httpx.ConnectError("down"), httpx.ConnectTimeout("down")):
+            with self.subTest(refused=refused), self.assertLogs("omni", "ERROR"):
+                self.setUp()
+                self.project.plan = [refused]
+                result = await self.ticket()
+                self.assertIn("Nothing was sent", result["error"])
+                self.assertNotIn("reference", result)
+                self.assertEqual(self.project.inserts, 1)
+
+    async def test_products_that_cannot_be_checked_mean_nothing_was_sent(self):
+        self.project.products_fail = True
+        with self.assertLogs("omni", "ERROR"):
+            result = await self.backend.run("request_quote", QUOTE, "c_ana", "key-1")
+        self.assertIn("Nothing was sent", result["error"])
+        self.assertEqual(self.project.inserts, 0)
+
+    async def test_through_the_agent_path_a_quote_is_confirmed_and_saved_once(self):
+        store = MemoryActionStore()
+        ask = ActionRunner(self.backend, store, tools_for("fmcg"), turn_id="t1")
+        self.assertEqual((await ask.run("request_quote", QUOTE, "c_ana", ""))["status"], "needs_confirmation")
+        self.assertEqual(self.project.saved, [])
+        yes = ActionRunner(self.backend, store, tools_for("fmcg"), turn_id="t2")
+        result = await yes.run("request_quote", QUOTE, "c_ana", "")
+        self.assertEqual([r["reference"] for r in self.project.saved], [result["quote_ref"]])
+
+    async def test_a_handoff_gives_the_reference_that_was_saved(self):
+        runner = ActionRunner(self.backend, MemoryActionStore(), tools_for("fmcg"), turn_id="t1",
+                              customer_words=["I want a person, ana@example.com"])
+        reply, opened = await open_ticket(runner, "c_ana", Handoff("open_ticket", "customer_request", contact="ana@example.com"))
+        self.assertTrue(opened)
+        self.assertIn(self.project.saved[0]["reference"], reply)
 
 
 class MigrationTest(unittest.TestCase):

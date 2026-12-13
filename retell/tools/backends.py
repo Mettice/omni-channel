@@ -73,6 +73,12 @@ UNAVAILABLE = ("This service is not available right now. Nothing was sent. "
                "Tell the customer, and do not guess the answer.")
 
 
+def _unconfirmed(reference: str) -> dict:
+    return {"error": f"No confirmation came back, so it is not known whether the request went through. "
+                     f"Tell the customer this, give them reference {reference}, "
+                     f"and do not say it was sent.", "reference": reference}
+
+
 class N8nTool(NamedTuple):
     path: str
     ref_prefix: Optional[str]   # None = read tool
@@ -111,9 +117,7 @@ class N8nBackend:
         failed = unavailable
         if spec.ref_prefix:
             body["reference"] = _ref(spec.ref_prefix, idempotency_key)
-            failed = {"error": f"No confirmation came back, so it is not known whether the request went through. "
-                               f"Tell the customer this, give them reference {body['reference']}, "
-                               f"and do not say it was sent.", "reference": body["reference"]}
+            failed = _unconfirmed(body["reference"])
         try:
             async with httpx.AsyncClient(transport=self._transport, timeout=self._timeout) as client:
                 res = await client.post(self._base + spec.path, json=body,
@@ -141,10 +145,30 @@ class N8nBackend:
 DATABASE_TIMEOUT = 5  # seconds. supabase-py's own default is 120, and a caller is waiting
 # Anyone who knows a reference can ask about it: never a name, an address or a price
 SHIPMENT_COLUMNS = "mode,route,status,last_event,eta"
+DUPLICATE = "23505"  # Postgres: a unique value is already there
+
+
+class _NotConfirmed(Exception):
+    def __init__(self, reference: str):
+        self.reference = reference
+
+
+def _may_have_arrived(e: Exception) -> bool:
+    """False = surely not saved: no connection, or the database refused it."""
+    if isinstance(e, httpx.HTTPError):
+        return not isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+    code = getattr(e, "code", None)  # a number = an HTTP status without the database's own answer, e.g. 502
+    return isinstance(code, int) and not 400 <= code < 500
 
 
 class SupabaseBackend:
-    """Tables shipments, products and team_requests, with the server-only service-role key."""
+    """
+    Tables shipments, products and team_requests, with the server-only service-role key.
+
+    A quote or ticket is one row in team_requests. When no answer comes back, the same row is
+    sent once more: the unique idempotency key makes that safe, and its refusal means "saved".
+    Looking it up instead would prove nothing, because the first one may still be on its way.
+    """
 
     def __init__(self, url: str = "", service_key: str = "", client=None):
         self._url, self._key, self._client = url, service_key, client
@@ -161,16 +185,62 @@ class SupabaseBackend:
     async def run(self, tool: str, args: dict, customer_id: str, idempotency_key: str) -> dict:
         handler = getattr(self, f"_{tool}", None)
         if handler is None:
-            logger.error(f"Supabase tool {tool}: not built yet")
-            return {"error": UNAVAILABLE}
+            return {"error": f"Tool {tool} is not available"}
         try:
-            return await asyncio.to_thread(handler, args)
+            return await asyncio.to_thread(handler, args, customer_id, idempotency_key)
+        except _NotConfirmed as e:
+            logger.error(f"Supabase tool {tool}: not known whether {e.reference} was saved")
+            return _unconfirmed(e.reference)
         except Exception as e:
             # 42501 = the table has no grant, PGRST205 = no such table: migration 005 hasn't run
             logger.error(f"Supabase tool {tool}: {type(e).__name__} {getattr(e, 'code', '')}")
             return {"error": UNAVAILABLE}
 
-    def _track_shipment(self, args: dict) -> dict:
+    def _track_shipment(self, args: dict, customer_id: str, key: str) -> dict:
         rows = (self._db().table("shipments").select(SHIPMENT_COLUMNS)
                 .eq("reference", args["reference"]).limit(1).execute().data)
         return {"reference": args["reference"], **rows[0]} if rows else {"error": NOT_FOUND}
+
+    def _request_quote(self, args: dict, customer_id: str, key: str) -> dict:
+        codes = [i["product_code"] for i in args["items"]]
+        rows = self._db().table("products").select("code").in_("code", codes).eq("active", True).execute().data
+        unknown = [c for c in codes if c not in {r["code"] for r in rows}]
+        if unknown:
+            return {"error": f"Unknown product code(s): {', '.join(unknown)}"}
+        return {"status": "submitted", "quote_ref": self._save("quote", "Q", args, "", customer_id, key)}
+
+    def _escalate_to_human(self, args: dict, customer_id: str, key: str) -> dict:
+        details = {k: v for k, v in args.items() if k != "contact"}
+        return {"status": "escalated",
+                "ticket_ref": self._save("ticket", "T", details, args["contact"], customer_id, key)}
+
+    def _save(self, kind: str, prefix: str, details: dict, contact: str, customer_id: str, key: str) -> str:
+        """Returns the reference of the saved row. Raises _NotConfirmed if nobody knows whether it was saved."""
+        row = {"reference": _ref(prefix, key), "idempotency_key": key, "kind": kind, "domain": DOMAIN,
+               "customer_id": customer_id, "details": details, "contact": contact}
+        unsure = False
+        for attempt in range(1, 5):
+            try:
+                self._db().table("team_requests").insert(row).execute()
+                return row["reference"]
+            except Exception as e:
+                if getattr(e, "code", None) == DUPLICATE:
+                    saved = self._saved_reference(row)
+                    if saved:
+                        return saved
+                    row["reference"] = _ref(prefix, f"{key}:{attempt}")  # another request has this one
+                elif unsure:
+                    break
+                elif _may_have_arrived(e):
+                    unsure = True
+                else:
+                    raise
+        raise _NotConfirmed(row["reference"])
+
+    def _saved_reference(self, row: dict) -> Optional[str]:
+        try:
+            rows = (self._db().table("team_requests").select("reference")
+                    .eq("idempotency_key", row["idempotency_key"]).limit(1).execute().data)
+        except Exception:
+            raise _NotConfirmed(row["reference"])
+        return rows[0]["reference"] if rows else None
