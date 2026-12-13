@@ -45,7 +45,7 @@ class ReconnectTest(unittest.IsolatedAsyncioTestCase):
             self.mapping.pop(call_id, None)
 
         for name, value in {
-            "LLM_WS_SECRET": "s3cret", "RETELL_API_KEY": "", "STREAMING_CHUNK_DELAY": 0, "KB_ENABLED": False, "TOOLS_ENABLED": False,
+            "LLM_WS_SECRET": "s3cret", "RETELL_API_KEY": "", "KB_ENABLED": False, "TOOLS_ENABLED": False,
             "stream_completion": stream_completion, "get_call_mapping": self.mapping.get,
             "delete_call_mapping": unmap, "start_conversation": lambda *a, **k: None,
             "save_message": lambda c, role, text, channel="voice": self.rows.append((c, role, text)),
@@ -167,12 +167,18 @@ class ReconnectTest(unittest.IsolatedAsyncioTestCase):
             await self.drop(ws)
         self.assertEqual(self.rows, [("c_ana", "agent", HELLO)])
 
-    async def test_a_greeting_that_was_cut_short_is_started_again(self):
-        with mock.patch.object(server, "STREAMING_CHUNK_DELAY", 0.05):
+    async def test_a_greeting_that_could_not_be_sent_is_sent_again(self):
+        send = web.WebSocketResponse.send_str
+
+        async def broken(ws, text, *a, **k):
+            if "response_id" in text:
+                raise ConnectionResetError("the connection dropped")
+            await send(ws, text, *a, **k)
+
+        with mock.patch.object(web.WebSocketResponse, "send_str", broken):
             ws = await self.connect()
-            await ws.receive()  # only the settings
-            await self.drop(ws)
-            await asyncio.sleep(0.3)
+            while not (await ws.receive(timeout=2)).type.name.startswith("CLOS"):
+                pass
         ws = await self.connect()
         self.assertEqual(await self.reply(ws, 0), HELLO)
 

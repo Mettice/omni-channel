@@ -36,7 +36,6 @@ try:
         SLACK_WEBHOOK_URL,
         RETELL_AGENT_ID,
         RETELL_API_KEY,
-        STREAMING_CHUNK_DELAY,
         VOICE_AGENTS,
         get_voice_agent,
         get_system_prompt,
@@ -93,7 +92,6 @@ except ImportError:
         SLACK_WEBHOOK_URL,
         RETELL_AGENT_ID,
         RETELL_API_KEY,
-        STREAMING_CHUNK_DELAY,
         VOICE_AGENTS,
         get_voice_agent,
         get_system_prompt,
@@ -886,28 +884,12 @@ async def _process_intents(customer_id: str, message: str, channel: str):
 
 # === WebSocket Handler ===
 
-async def stream_text_to_retell(ws, text: str, response_id: int):
-    """
-    Stream pre-generated text to Retell token by token.
-    Used for greetings or fallback responses.
-    """
-    words = text.split(" ")
-    for i, word in enumerate(words):
-        # Add space before word (except first word)
-        chunk = word if i == 0 else " " + word
-        await ws.send_str(json.dumps({
-            "response_type": "response",
-            "response_id": response_id,
-            "content": chunk,
-            "content_complete": False
-        }))
-        await asyncio.sleep(STREAMING_CHUNK_DELAY)
-
-    # Send completion signal
+async def send_text_to_retell(ws, text: str, response_id: int):
+    """Send a whole reply in one message: for fixed text, such as the greeting. Retell paces the speech."""
     await ws.send_str(json.dumps({
         "response_type": "response",
         "response_id": response_id,
-        "content": "",
+        "content": text,
         "content_complete": True
     }))
 
@@ -1066,7 +1048,7 @@ async def _reply_to(ws, call_id: str, call: _Call, data: dict, greeting: str) ->
         # Asked for a reply before the caller spoke. A new request discards older replies,
         # so the first greeting may not have been heard: say it again.
         if not last_user_msg and not silent:
-            await stream_text_to_retell(ws, greeting, response_id)
+            await send_text_to_retell(ws, greeting, response_id)
             return
 
         if not silent:
@@ -1118,10 +1100,10 @@ async def _reply_to(ws, call_id: str, call: _Call, data: dict, greeting: str) ->
 
     except Exception as e:
         logger.error(f"Streaming error: {e}")
-        # Fallback: stream an error message
+        # Fallback: say that something went wrong
         fallback = "I apologize, I'm having trouble right now. Please try again."
         with contextlib.suppress(ConnectionError):  # the caller may be gone
-            await stream_text_to_retell(ws, fallback, response_id)
+            await send_text_to_retell(ws, fallback, response_id)
 
 
 async def llm_websocket(request: web.Request) -> web.StreamResponse:
@@ -1144,7 +1126,7 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
 
     try:
         # No auto_reconnect: Retell would drop the call after 5 seconds without a ping reply,
-        # and this loop can't send one while a reply is streaming.
+        # and a slow database call (they block) would keep this loop from sending one.
         await ws.send_str(json.dumps({
             "response_type": "config", "config": {"call_details": True, "auto_reconnect": False}}))
         # Two reminders when the caller goes quiet: check in, then say goodbye. Retell's default is one.
@@ -1152,7 +1134,7 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
             "response_type": "update_agent", "agent_config": {"reminder_max_count": 2}}))
         # Retell doesn't ask for the greeting: the server opens the call with reply 0
         if not call.greeted:
-            await stream_text_to_retell(ws, greeting, 0)
+            await send_text_to_retell(ws, greeting, 0)
             call.greeted = True
         async for msg in ws:
             if msg.type == web.WSMsgType.TEXT:

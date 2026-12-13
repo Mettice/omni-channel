@@ -154,7 +154,7 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
             return None
 
         for name, value in {
-            "LLM_WS_SECRET": "s3cret", "STREAMING_CHUNK_DELAY": 0, "KB_ENABLED": False, "TOOLS_ENABLED": True,
+            "LLM_WS_SECRET": "s3cret", "KB_ENABLED": False, "TOOLS_ENABLED": True,
             "stream_completion": stream_completion,
             "_get_tool_backend": lambda: self.backend, "_get_action_store": lambda: self.store,
             "save_message": self.save,
@@ -454,10 +454,16 @@ class VoiceToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.rows, [("agent", server.get_greeting())])
         self.assertEqual(self.savers, ["c_real"])  # saved once we know who is calling
 
+    async def test_the_greeting_is_sent_in_one_piece(self):
+        """Word by word, the server couldn't hear the caller until the last word was out."""
+        await self.call()
+        self.assertEqual([(e["content"], e["content_complete"]) for e in self.events if e["response_id"] == 0],
+                         [(server.get_greeting(), True)])
+
     async def test_settings_are_sent_before_the_greeting(self):
         await self.call()
         self.assertEqual([e["response_type"] for e in self.sent[:3]], ["config", "update_agent", "response"])
-        # Reconnecting needs an answer every 2 seconds, and we can't give one while a reply is streaming
+        # Reconnecting needs an answer every 2 seconds, and a slow database call would be in the way
         self.assertEqual(self.sent[0]["config"], {"call_details": True, "auto_reconnect": False})
 
     async def test_every_reply_has_its_type(self):

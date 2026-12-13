@@ -120,7 +120,7 @@ sequenceDiagram
 
 Before the call: the browser calls `POST /create-call` with its session token; the customer ID comes from the token. The server asks Retell for a web call, stores `call_id → customer_id` in `call_mappings` (`:383`), and returns an access token. The browser starts the call with the Retell SDK. Retell then opens a WebSocket to `/llm-websocket/<LLM_WS_SECRET>/{call_id}`; without the right secret the handshake is refused (403).
 
-When the socket opens, the server asks for the call details, sets two silence reminders, and sends the greeting as reply 0. Retell doesn't ask for the greeting.
+When the socket opens, the server asks for the call details, sets two silence reminders, and sends the greeting as reply 0, in one message. Retell doesn't ask for the greeting.
 
 If the connection drops in the middle of a call, Retell opens a new one. The server keeps what it knows about the call for 3 minutes (`CALLS`), so it carries on: no second greeting, and nothing is loaded twice. This is in memory, so it doesn't survive a server restart.
 

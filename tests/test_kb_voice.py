@@ -83,7 +83,6 @@ class GroundedVoiceTest(unittest.IsolatedAsyncioTestCase):
 
         patches = {
             "LLM_WS_SECRET": "s3cret",
-            "STREAMING_CHUNK_DELAY": 0,
             "KB_ENABLED": True,
             "_get_kb_retriever": get_retriever,
             "stream_completion": fake_stream,

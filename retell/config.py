@@ -23,7 +23,6 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 HISTORY_LIMIT = 20  # messages, so about 10 turns
 OPENAI_TIMEOUT = 30
 MAX_TOKENS = 150
-STREAMING_CHUNK_DELAY = 0.05  # seconds between word chunks
 
 # === Environment Loading ===
 def load_dotenv_fallback() -> Optional[str]:
