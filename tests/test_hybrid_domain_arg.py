@@ -13,7 +13,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "N8N_WEBHOOK_BASE"):
+for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY"):
     os.environ[_k] = ""
 
 from retell import config, embeddings  # noqa: E402
@@ -33,7 +33,7 @@ class HybridDomainArgTest(unittest.IsolatedAsyncioTestCase):
         config.DOMAIN, embeddings.detect_intent_semantic = self._orig
 
     async def intents(self, text, domain):
-        return {i for i, _, _ in await embeddings.detect_intents_hybrid(text, domain)}
+        return {i for i, _ in await embeddings.detect_intents_hybrid(text, domain)}
 
     async def test_explicit_domain_wins_over_global(self):
         # ...but we ask for ecommerce: "cancel" is an ecommerce intent, not an fmcg one

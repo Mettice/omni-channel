@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 import sys
 import threading
 import unittest
@@ -22,7 +23,7 @@ from supabase import ClientOptions, create_client
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 
-for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "N8N_WEBHOOK_BASE"):
+for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY"):
     os.environ[_k] = ""
 
 from retell import server  # noqa: E402
@@ -106,6 +107,14 @@ class SupabaseBackendTest(unittest.IsolatedAsyncioTestCase):
     def test_it_is_chosen_by_the_setting(self):
         with mock.patch.object(server, "TOOL_BACKEND", "supabase"), mock.patch.object(server, "_tool_backend", None):
             self.assertIsInstance(server._get_tool_backend(), SupabaseBackend)
+
+    def test_invented_data_is_the_default_and_a_wrong_name_stops_the_server(self):
+        def start(name):
+            return subprocess.run([sys.executable, "-c", "import retell.config as c; print(c.TOOL_BACKEND)"], cwd=ROOT,
+                                  env={**os.environ, "TOOL_BACKEND": name}, capture_output=True, text=True, timeout=60)
+
+        self.assertEqual(start("").stdout.strip(), "demo")
+        self.assertIn("must be demo or supabase", start("n8n").stderr)
 
 
 QUOTE = {"items": [{"product_code": "OIL-SF-5L", "quantity": 200}], "destination_country": "Nigeria",

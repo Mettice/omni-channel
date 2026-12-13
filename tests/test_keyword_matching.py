@@ -12,7 +12,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "N8N_WEBHOOK_BASE"):
+for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY"):
     os.environ[_k] = ""
 
 from retell import config, embeddings  # noqa: E402
@@ -32,7 +32,7 @@ class WordStartMatchingTest(unittest.IsolatedAsyncioTestCase):
         config.DOMAIN, embeddings.detect_intent_semantic = self._orig
 
     async def intents(self, text):
-        return {i for i, _, _ in await embeddings.detect_intents_hybrid(text, "fmcg")}
+        return {i for i, _ in await embeddings.detect_intents_hybrid(text, "fmcg")}
 
     async def test_keyword_inside_a_word_does_not_match(self):
         cases = {

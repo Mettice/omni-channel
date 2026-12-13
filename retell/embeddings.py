@@ -33,7 +33,6 @@ INTENT_EXAMPLES = {
                 "I'm not satisfied with this response",
                 "I demand to speak with someone in charge"
             ],
-            "webhook": "/escalate",
             "threshold": 0.75
         },
         "withdrawal": {
@@ -46,7 +45,6 @@ INTENT_EXAMPLES = {
                 "Transfer my winnings to my bank",
                 "How long does withdrawal take"
             ],
-            "webhook": "/withdrawal-status",
             "threshold": 0.78
         },
         "bonus": {
@@ -59,7 +57,6 @@ INTENT_EXAMPLES = {
                 "My bonus didn't apply",
                 "What rewards can I get"
             ],
-            "webhook": "/bonus-status",
             "threshold": 0.76
         },
         "verification": {
@@ -72,7 +69,6 @@ INTENT_EXAMPLES = {
                 "Why is my account not verified",
                 "What ID do you accept"
             ],
-            "webhook": "/verification-status",
             "threshold": 0.77
         }
     },
@@ -85,7 +81,6 @@ INTENT_EXAMPLES = {
                 "This is unacceptable",
                 "I want to file a complaint"
             ],
-            "webhook": "/escalate",
             "threshold": 0.75
         },
         "order_status": {
@@ -98,7 +93,6 @@ INTENT_EXAMPLES = {
                 "Has my order shipped yet",
                 "I need tracking information"
             ],
-            "webhook": "/order-status",
             "threshold": 0.78
         },
         "return": {
@@ -111,7 +105,6 @@ INTENT_EXAMPLES = {
                 "Money back please",
                 "This product is defective, I want a refund"
             ],
-            "webhook": "/return-request",
             "threshold": 0.77
         },
         "cancel": {
@@ -122,7 +115,6 @@ INTENT_EXAMPLES = {
                 "I changed my mind about my purchase",
                 "How do I cancel"
             ],
-            "webhook": "/cancel-order",
             "threshold": 0.78
         }
     },
@@ -135,7 +127,6 @@ INTENT_EXAMPLES = {
                 "I need urgent help",
                 "Let me talk to medical staff"
             ],
-            "webhook": "/escalate",
             "threshold": 0.75
         },
         "book_appointment": {
@@ -148,7 +139,6 @@ INTENT_EXAMPLES = {
                 "Make an appointment for a checkup",
                 "I need to come in for a visit"
             ],
-            "webhook": "/book-appointment",
             "threshold": 0.76
         },
         "prescription": {
@@ -159,7 +149,6 @@ INTENT_EXAMPLES = {
                 "Refill my prescription please",
                 "I need more of my medicine"
             ],
-            "webhook": "/prescription",
             "threshold": 0.78
         },
         "results": {
@@ -170,7 +159,6 @@ INTENT_EXAMPLES = {
                 "Are my results ready",
                 "Blood test results please"
             ],
-            "webhook": "/results",
             "threshold": 0.77
         }
     },
@@ -183,7 +171,6 @@ INTENT_EXAMPLES = {
                 "Connect me to security",
                 "I want to file a complaint"
             ],
-            "webhook": "/escalate",
             "threshold": 0.75
         },
         "balance": {
@@ -194,7 +181,6 @@ INTENT_EXAMPLES = {
                 "Show me my balance",
                 "What's in my account"
             ],
-            "webhook": "/balance",
             "threshold": 0.78
         },
         "transaction": {
@@ -205,7 +191,6 @@ INTENT_EXAMPLES = {
                 "Transaction history please",
                 "I didn't make this payment"
             ],
-            "webhook": "/transaction",
             "threshold": 0.77
         },
         "card": {
@@ -216,7 +201,6 @@ INTENT_EXAMPLES = {
                 "I need a new card",
                 "Freeze my debit card"
             ],
-            "webhook": "/card-issue",
             "threshold": 0.78
         }
     },
@@ -227,7 +211,6 @@ INTENT_EXAMPLES = {
                 "Connect me to a human",
                 "I need to talk to someone in person"
             ],
-            "webhook": "/escalate",
             "threshold": 0.75
         },
         "book_appointment": {
@@ -239,7 +222,6 @@ INTENT_EXAMPLES = {
                 "Schedule a showing please",
                 "I want to tour this apartment"
             ],
-            "webhook": "/book-appointment",
             "threshold": 0.76
         },
         "pricing": {
@@ -250,7 +232,6 @@ INTENT_EXAMPLES = {
                 "What are the mortgage options",
                 "Price negotiable?"
             ],
-            "webhook": "/pricing-inquiry",
             "threshold": 0.77
         },
         "availability": {
@@ -261,7 +242,6 @@ INTENT_EXAMPLES = {
                 "Can I still rent this",
                 "Is this listing active"
             ],
-            "webhook": "/availability",
             "threshold": 0.78
         }
     },
@@ -274,7 +254,6 @@ INTENT_EXAMPLES = {
                 "I need a supervisor",
                 "This isn't helping, I need someone else"
             ],
-            "webhook": "/escalate",
             "threshold": 0.75
         },
         "book_appointment": {
@@ -286,7 +265,6 @@ INTENT_EXAMPLES = {
                 "Schedule a consultation",
                 "I'd like to book some time"
             ],
-            "webhook": "/book-appointment",
             "threshold": 0.76
         },
         "contact_info": {
@@ -298,7 +276,6 @@ INTENT_EXAMPLES = {
                 "Contact me on",
                 "I'll give you my details"
             ],
-            "webhook": "/ghl-contact",
             "threshold": 0.74
         }
     }
@@ -384,12 +361,12 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
 async def compute_intent_embeddings(domain: str) -> dict:
     """
     Compute and cache embeddings for all intents in a domain.
-    Returns dict of intent_name -> {"embedding": avg_embedding, "webhook": str, "threshold": float}
+    Returns dict of intent_name -> {"embedding": avg_embedding, "threshold": float}
     """
     if domain in _intent_embeddings_cache:
         return _intent_embeddings_cache[domain]
 
-    # No fallback to "generic": its webhook paths may not exist for this domain.
+    # No fallback to "generic": its intents may not fit this domain.
     # A domain without examples uses keyword detection only.
     intents = INTENT_EXAMPLES.get(domain, {})
     if not intents:
@@ -405,7 +382,6 @@ async def compute_intent_embeddings(domain: str) -> dict:
             avg_embedding = np.mean(embeddings, axis=0).tolist()
             result[intent_name] = {
                 "embedding": avg_embedding,
-                "webhook": config["webhook"],
                 "threshold": config["threshold"]
             }
             logger.info(f"Computed embedding for intent '{intent_name}' ({len(examples)} examples)")
@@ -421,12 +397,12 @@ async def compute_intent_embeddings(domain: str) -> dict:
 async def detect_intent_semantic(
     message: str,
     domain: str = None
-) -> Optional[tuple[str, float, str]]:
+) -> Optional[tuple[str, float]]:
     """
     Detect intent using semantic similarity.
 
     Returns:
-        Tuple of (intent_name, confidence, webhook_url) if intent detected
+        Tuple of (intent_name, confidence) if intent detected
         None if no intent matches above threshold
     """
     domain = domain or DOMAIN
@@ -445,7 +421,6 @@ async def detect_intent_semantic(
     # Find best matching intent
     best_intent = None
     best_score = 0.0
-    best_webhook = None
 
     for intent_name, config in intent_embeddings.items():
         similarity = cosine_similarity(message_embedding, config["embedding"])
@@ -456,11 +431,10 @@ async def detect_intent_semantic(
         if similarity > best_score and similarity >= threshold:
             best_score = similarity
             best_intent = intent_name
-            best_webhook = config["webhook"]
 
     if best_intent:
         logger.info(f"Semantic intent detected: '{best_intent}' (confidence: {best_score:.3f})")
-        return (best_intent, best_score, best_webhook)
+        return (best_intent, best_score)
 
     return None
 
@@ -468,11 +442,11 @@ async def detect_intent_semantic(
 async def detect_intents_hybrid(
     message: str,
     domain: str = None
-) -> list[tuple[str, float, str]]:
+) -> list[tuple[str, float]]:
     """
     Hybrid intent detection: tries semantic first, falls back to keyword matching.
 
-    Returns list of (intent_name, confidence, webhook_url) for all detected intents.
+    Returns list of (intent_name, confidence) for all detected intents.
     """
     from .config import get_intent_patterns
 
@@ -495,7 +469,7 @@ async def detect_intents_hybrid(
 
         # Match at a word start: "ship" hits "shipping", not "relationship"
         if any(re.search(r"\b" + re.escape(keyword), message_lower) for keyword in config["keywords"]):
-            detected.append((intent_name, 0.5, config["webhook"]))  # 0.5 confidence for keyword match
+            detected.append((intent_name, 0.5))  # 0.5 confidence for keyword match
             logger.info(f"Keyword intent detected: '{intent_name}'")
 
     return detected

@@ -32,7 +32,6 @@ try:
         KB_TOP_K,
         TOOLS_ENABLED,
         TOOL_BACKEND,
-        N8N_WEBHOOK_BASE,
         SLACK_WEBHOOK_URL,
         RETELL_AGENT_ID,
         RETELL_API_KEY,
@@ -56,12 +55,11 @@ try:
         stream_completion,
         close_http_client
     )
-    from .intents import trigger_intent_webhook
     from .dialogue import VOICE_FILLER
     from .graph import ChatContext, forget, run_chat_turn
     from .handoff import voice_turns
     from .tools.actions import ActionRunner, action_store_from_env
-    from .tools.backends import DemoBackend, N8nBackend, SupabaseBackend
+    from .tools.backends import DemoBackend, SupabaseBackend
     from .tools.registry import tools_for
     from .kb.prompting import CitationStripper, cited_sources, is_dont_know, strip_citations
     from .speech import Sentences, finished_part, spoken, turn_size, written
@@ -90,7 +88,6 @@ except ImportError:
         KB_TOP_K,
         TOOLS_ENABLED,
         TOOL_BACKEND,
-        N8N_WEBHOOK_BASE,
         SLACK_WEBHOOK_URL,
         RETELL_AGENT_ID,
         RETELL_API_KEY,
@@ -114,12 +111,11 @@ except ImportError:
         stream_completion,
         close_http_client
     )
-    from intents import trigger_intent_webhook
     from dialogue import VOICE_FILLER
     from graph import ChatContext, forget, run_chat_turn
     from handoff import voice_turns
     from tools.actions import ActionRunner, action_store_from_env
-    from tools.backends import DemoBackend, N8nBackend, SupabaseBackend
+    from tools.backends import DemoBackend, SupabaseBackend
     from tools.registry import tools_for
     from kb.prompting import CitationStripper, cited_sources, is_dont_know, strip_citations
     from speech import Sentences, finished_part, spoken, turn_size, written
@@ -618,15 +614,10 @@ _tool_backend = None
 
 
 def _get_tool_backend():
-    """Demo (invented fixture data), Supabase or n8n, chosen by TOOL_BACKEND."""
+    """Demo (invented fixture data) or Supabase, chosen by TOOL_BACKEND."""
     global _tool_backend
     if _tool_backend is None:
-        if TOOL_BACKEND == "n8n":
-            if not N8N_WEBHOOK_BASE:
-                # Tools then answer "not available": never fall back to invented data
-                logger.error("TOOL_BACKEND=n8n but N8N_WEBHOOK_BASE is not set")
-            _tool_backend = N8nBackend(N8N_WEBHOOK_BASE)
-        elif TOOL_BACKEND == "supabase":
+        if TOOL_BACKEND == "supabase":
             _tool_backend = SupabaseBackend(os.environ.get("SUPABASE_URL", ""),
                                             os.environ.get("SUPABASE_SERVICE_ROLE_KEY", ""),
                                             slack_url=SLACK_WEBHOOK_URL)
@@ -849,22 +840,10 @@ async def _warm_up_kb(app):
 
 
 async def _process_intents(customer_id: str, message: str, channel: str):
-    """
-    Record detected intents, and trigger their webhooks unless the model has write tools:
-    it then escalates itself, and a webhook on top would do it twice. Read tools alone
-    can't reach a person, so the webhooks stay on.
-    """
+    """Record what the customer wanted, for the statistics. Acting on it is the tools' job."""
     try:
-        model_can_act = any(t.kind == "write" for t in _offered_tools())
-        # Use semantic detection first, fall back to keywords
-        detected_intents = await detect_intents_hybrid(message)
-
-        for intent_name, confidence, webhook_path in detected_intents:
-            # Fire this intent's own webhook once; record whether it actually succeeded
-            triggered = False if model_can_act else await trigger_intent_webhook(
-                customer_id, message, channel, intent_name, webhook_path
-            )
-            track_intent(customer_id, intent_name, confidence, webhook_triggered=triggered)
+        for intent_name, confidence in await detect_intents_hybrid(message):
+            track_intent(customer_id, intent_name, confidence)
 
     except Exception as e:
         logger.error(f"Intent processing error: {e}")

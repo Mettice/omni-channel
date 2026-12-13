@@ -1,5 +1,5 @@
 """
-Ecommerce keyword patterns: casual messages must not fire webhooks,
+Ecommerce keyword patterns: casual messages must not count as intents,
 clear requests must. Offline; semantic detection is switched off.
 
 These are regression guards for the tuned keyword list. The eval
@@ -13,7 +13,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "N8N_WEBHOOK_BASE"):
+for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY"):
     os.environ[_k] = ""
 
 from retell import config, embeddings  # noqa: E402
@@ -33,7 +33,7 @@ class EcommerceKeywordTest(unittest.IsolatedAsyncioTestCase):
         config.DOMAIN, embeddings.detect_intent_semantic = self._orig
 
     async def intents(self, text):
-        return {i for i, _, _ in await embeddings.detect_intents_hybrid(text, "ecommerce")}
+        return {i for i, _ in await embeddings.detect_intents_hybrid(text, "ecommerce")}
 
     async def test_casual_messages_fire_nothing(self):
         for text in [

@@ -11,7 +11,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "N8N_WEBHOOK_BASE"):
+for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY"):
     os.environ[_k] = ""
 
 from retell import config, embeddings  # noqa: E402
@@ -32,7 +32,7 @@ class FmcgEscalateKeywordTest(unittest.IsolatedAsyncioTestCase):
 
     async def escalates(self, text):
         found = await embeddings.detect_intents_hybrid(text, "fmcg")
-        return any(name == "escalate" for name, _, _ in found)
+        return any(name == "escalate" for name, _ in found)
 
     async def test_casual_mentions_do_not_escalate(self):
         for text in [

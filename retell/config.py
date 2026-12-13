@@ -22,7 +22,6 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 # === Constants ===
 HISTORY_LIMIT = 20  # messages, so about 10 turns
 OPENAI_TIMEOUT = 30
-WEBHOOK_TIMEOUT = 5
 MAX_TOKENS = 150
 STREAMING_CHUNK_DELAY = 0.05  # seconds between word chunks
 
@@ -71,7 +70,6 @@ if SUPABASE_URL and not SUPABASE_SERVICE_ROLE_KEY:
                  "history, call mappings and analytics are off")
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 RETELL_API_KEY = os.environ.get("RETELL_API_KEY", "")
-N8N_WEBHOOK_BASE = os.environ.get("N8N_WEBHOOK_BASE", "")
 # Browser origins allowed to call the API, comma-separated
 # (e.g. "https://myshop.com,https://omni-demo.vercel.app"). Empty = "*" (open).
 # Secret path segment for Retell's LLM WebSocket. Retell sends no auth on that
@@ -100,11 +98,10 @@ KB_TOP_K = int(os.environ.get("KB_TOP_K", "4") or 4)
 KB_MIN_SIMILARITY = float(os.environ.get("KB_MIN_SIMILARITY", "0.53") or 0.53)
 # Tool calling (design 4). Off unless TOOLS_ENABLED=1.
 TOOLS_ENABLED = os.environ.get("TOOLS_ENABLED", "").strip().lower() in ("1", "true", "yes")
-# Where tools run: "demo" (invented data, the default), "supabase" (our own tables, migration 005)
-# or "n8n" (webhooks at N8N_WEBHOOK_BASE).
+# Where tools run: "demo" (invented data, the default) or "supabase" (our own tables, migration 005).
 TOOL_BACKEND = os.environ.get("TOOL_BACKEND", "").strip().lower() or "demo"
-if TOOL_BACKEND not in ("demo", "supabase", "n8n"):
-    raise ValueError(f"TOOL_BACKEND must be demo, supabase or n8n, not {TOOL_BACKEND!r}")
+if TOOL_BACKEND not in ("demo", "supabase"):
+    raise ValueError(f"TOOL_BACKEND must be demo or supabase, not {TOOL_BACKEND!r}")
 # Slack "incoming webhook" for new quotes and tickets (supabase only). The address is a secret.
 SLACK_WEBHOOK_URL = os.environ.get("SLACK_WEBHOOK_URL", "").strip()
 if TOOLS_ENABLED and TOOL_BACKEND == "supabase" and not SLACK_WEBHOOK_URL:
@@ -190,142 +187,112 @@ You remember the full conversation history across all channels - reference past 
 DOMAIN_INTENTS = {
     "igaming": {
         "escalate": {
-            "keywords": ["manager", "human", "supervisor", "complaint", "speak to someone", "real person"],
-            "webhook": "/escalate"
+            "keywords": ["manager", "human", "supervisor", "complaint", "speak to someone", "real person"]
         },
         "withdrawal": {
-            "keywords": ["withdraw", "withdrawal", "cash out", "payout", "my money"],
-            "webhook": "/withdrawal-status"
+            "keywords": ["withdraw", "withdrawal", "cash out", "payout", "my money"]
         },
         "bonus": {
-            "keywords": ["bonus", "promotion", "free spins", "offer", "reward"],
-            "webhook": "/bonus-status"
+            "keywords": ["bonus", "promotion", "free spins", "offer", "reward"]
         },
         "verification": {
-            "keywords": ["verify", "verification", "kyc", "documents", "id", "identity"],
-            "webhook": "/verification-status"
+            "keywords": ["verify", "verification", "kyc", "documents", "id", "identity"]
         }
     },
     # Tuned with evals/intent_eval.py --keyword-only (see commit message for numbers).
     # Avoid bare everyday words ("human", "manager", "shipping", "don't want"):
-    # they fire on casual questions and each false hit calls a real webhook.
+    # they fire on casual questions and each false hit distorts the statistics.
     "ecommerce": {
         "escalate": {
             "keywords": ["a human", "a manager", "your manager", "the manager",
-                         "supervisor", "complain", "escalate", "speak to someone"],
-            "webhook": "/escalate"
+                         "supervisor", "complain", "escalate", "speak to someone"]
         },
         "order_status": {
-            "keywords": ["where is my order", "track", "package"],
-            "webhook": "/order-status"
+            "keywords": ["where is my order", "track", "package"]
         },
         "return": {
-            "keywords": ["return", "refund", "exchange", "send back", "money back"],
-            "webhook": "/return-request"
+            "keywords": ["return", "refund", "exchange", "send back", "money back"]
         },
         "cancel": {
-            "keywords": ["cancel", "cancel order", "stop order"],
-            "webhook": "/cancel-order"
+            "keywords": ["cancel", "cancel order", "stop order"]
         }
     },
     "healthcare": {
         "escalate": {
-            "keywords": ["doctor", "nurse", "emergency", "urgent", "speak to someone"],
-            "webhook": "/escalate"
+            "keywords": ["doctor", "nurse", "emergency", "urgent", "speak to someone"]
         },
         "book_appointment": {
-            "keywords": ["appointment", "schedule", "book", "available", "see doctor", "visit", "consultation", "checkup"],
-            "webhook": "/book-appointment"
+            "keywords": ["appointment", "schedule", "book", "available", "see doctor", "visit", "consultation", "checkup"]
         },
         "prescription": {
-            "keywords": ["prescription", "refill", "medication", "medicine", "pharmacy"],
-            "webhook": "/prescription"
+            "keywords": ["prescription", "refill", "medication", "medicine", "pharmacy"]
         },
         "results": {
-            "keywords": ["results", "test results", "lab", "report"],
-            "webhook": "/results"
+            "keywords": ["results", "test results", "lab", "report"]
         },
         "contact_info": {
-            "keywords": ["call me back", "my number is", "my phone", "contact me", "reach me"],
-            "webhook": "/ghl-contact"
+            "keywords": ["call me back", "my number is", "my phone", "contact me", "reach me"]
         }
     },
     "fintech": {
         "escalate": {
-            "keywords": ["manager", "human", "supervisor", "complaint", "fraud", "unauthorized"],
-            "webhook": "/escalate"
+            "keywords": ["manager", "human", "supervisor", "complaint", "fraud", "unauthorized"]
         },
         "balance": {
-            "keywords": ["balance", "how much", "available", "account balance"],
-            "webhook": "/balance"
+            "keywords": ["balance", "how much", "available", "account balance"]
         },
         "transaction": {
-            "keywords": ["transaction", "payment", "transfer", "sent", "received"],
-            "webhook": "/transaction"
+            "keywords": ["transaction", "payment", "transfer", "sent", "received"]
         },
         "card": {
-            "keywords": ["card", "lost card", "stolen", "block card", "new card"],
-            "webhook": "/card-issue"
+            "keywords": ["card", "lost card", "stolen", "block card", "new card"]
         }
     },
     "realestate": {
         "escalate": {
-            "keywords": ["manager", "human", "agent", "speak to someone"],
-            "webhook": "/escalate"
+            "keywords": ["manager", "human", "agent", "speak to someone"]
         },
         "book_appointment": {
-            "keywords": ["view", "visit", "see property", "tour", "showing", "schedule", "book", "appointment"],
-            "webhook": "/book-appointment"
+            "keywords": ["view", "visit", "see property", "tour", "showing", "schedule", "book", "appointment"]
         },
         "pricing": {
-            "keywords": ["price", "cost", "how much", "afford", "mortgage", "financing"],
-            "webhook": "/pricing-inquiry"
+            "keywords": ["price", "cost", "how much", "afford", "mortgage", "financing"]
         },
         "availability": {
-            "keywords": ["available", "still available", "sold", "rent", "lease"],
-            "webhook": "/availability"
+            "keywords": ["available", "still available", "sold", "rent", "lease"]
         },
         "contact_info": {
-            "keywords": ["call me back", "my number is", "my phone", "my email", "contact me"],
-            "webhook": "/ghl-contact"
+            "keywords": ["call me back", "my number is", "my phone", "my email", "contact me"]
         }
     },
     "generic": {
         "escalate": {
-            "keywords": ["manager", "human", "supervisor", "complaint", "speak to someone", "real person"],
-            "webhook": "/escalate"
+            "keywords": ["manager", "human", "supervisor", "complaint", "speak to someone", "real person"]
         },
         "book_appointment": {
-            "keywords": ["book", "appointment", "schedule", "available", "calendar", "slot", "meeting", "consultation"],
-            "webhook": "/book-appointment"
+            "keywords": ["book", "appointment", "schedule", "available", "calendar", "slot", "meeting", "consultation"]
         },
         "contact_info": {
-            "keywords": ["call me back", "my number is", "my email is", "contact me", "reach me"],
-            "webhook": "/ghl-contact"
+            "keywords": ["call me back", "my number is", "my email is", "contact me", "reach me"]
         }
     },
     "fmcg": {
         "escalate": {
             # Same rules as ecommerce: request wording, not bare "manager"/"human"
             "keywords": ["a human", "a manager", "your manager", "the manager",
-                         "supervisor", "complain", "escalate", "speak to someone"],
-            "webhook": "/escalate"
+                         "supervisor", "complain", "escalate", "speak to someone"]
         },
         "product_inquiry": {
-            "keywords": ["product", "agricultural", "detergent", "beverage", "cooking", "oil", "spice", "grain", "household"],
-            "webhook": "/product-info"
+            "keywords": ["product", "agricultural", "detergent", "beverage", "cooking", "oil", "spice", "grain", "household"]
         },
         "shipping_info": {
-            "keywords": ["ship", "land", "delivery", "shipping", "worldwide", "transport", "logistics"],
-            "webhook": "/shipping-status"
+            "keywords": ["ship", "land", "delivery", "shipping", "worldwide", "transport", "logistics"]
         },
         "distributor_inquiry": {
-            "keywords": ["distributor", "partner", "partnership", "become a distributor", "distribution"],
-            "webhook": "/distributor-inquiry"
+            "keywords": ["distributor", "partner", "partnership", "become a distributor", "distribution"]
         },
         "pricing": {
-            "keywords": ["price", "cost", "quote", "pricing", "how much"],
-            "webhook": "/pricing-inquiry"
+            "keywords": ["price", "cost", "quote", "pricing", "how much"]
         }
     }
 }

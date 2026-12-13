@@ -8,7 +8,7 @@ How Omni AI works today, traced from the code. Line numbers refer to commit `d58
 - **For whom:** small businesses in one industry ("domain") at a time. The default domain is `fmcg`; others are `ecommerce`, `igaming`, `healthcare`, `fintech`, `realestate` and `generic`.
 - **Channels:** a full chat/voice page (`demo.html`), an embeddable chat widget (`widget.js`), and browser voice calls through Retell AI.
 - **Memory:** both channels share one conversation history per customer ID, stored in Supabase.
-- **Actions:** when it detects what the customer wants (an "intent"), it calls an n8n workflow by webhook, for example escalation to a human via Slack.
+- **Actions:** for `fmcg`, the model can track a shipment, request a quote and open a ticket for a person. Quotes and tickets are saved in Supabase, and the team hears about them in Slack.
 
 ## 2. Components
 
@@ -35,29 +35,28 @@ flowchart TB
   TOOLS[tools/<br/>confirmation, run once]
   DB[db.py<br/>Supabase history + call mappings]
   EMB[embeddings.py<br/>hybrid intent detection]
-  INT[intents.py<br/>fires one n8n webhook]
   ANA[analytics.py<br/>metrics, partly in memory]
   SUM["summarization.py<br/>REMOVED in c64176b (never ran)"]:::gone
 
   OAI[(OpenAI API)]
   SB[(Supabase Postgres<br/>migrations/001, 002)]
   RT[Retell AI<br/>speech-to-text, text-to-speech]
-  N8N[n8n<br/>n8n-workflows/*.json]
+  SLACK[Slack]
 
   DEMO & WID --> CHAT
   DEMO --> CALL --> RT
   RT <--> WS
   ADM --> API
   CHAT & WS --> GRAPH --> LLM --> OAI
-  GRAPH -->|TOOLS_ENABLED| TOOLS --> N8N
+  GRAPH -->|TOOLS_ENABLED| TOOLS -. "new quote or ticket" .-> SLACK
   TOOLS --> SB
   CHAT & WS --> DB --> SB
   CHAT & WS --> ANA --> SB
   CHAT & WS -. "asyncio.create_task" .-> PI
   PI --> EMB --> OAI
-  PI --> INT --> N8N
+  PI --> ANA
   API --> SB
-  CFG -.-> CHAT & WS & EMB & INT & LLM & DB
+  CFG -.-> CHAT & WS & EMB & LLM & DB
 
   classDef gone stroke-dasharray: 5 5,opacity:0.5
 ```
@@ -72,13 +71,11 @@ flowchart TB
 | `retell/llm.py` | Calls OpenAI chat completions; streaming version passes tokens on as they arrive |
 | `retell/db.py` | Reads/writes `player_sessions` and `call_mappings` in Supabase |
 | `retell/embeddings.py` | Intent detection: semantic (embeddings) plus keyword matching |
-| `retell/intents.py` | Posts one detected intent to its n8n webhook |
 | `retell/analytics.py` | Message/intent metrics to Supabase; active conversations in memory |
 | `prompts/fmcg/`, `retell/prompts.py` | Versioned `fmcg` prompt and greeting, and their loader. Rules added for the knowledge base and tools are in `retell/kb/prompting.py` and aren't versioned here |
 | `retell/config.py` | Loads `.env`; per-domain system prompts (except `fmcg`), keyword intents, greetings, voices |
 | `widget.js` | Floating chat bubble for any website; random session ID in `localStorage` |
 | `admin.html` | Dashboard for analytics and domain configs (demo only) |
-| `n8n-workflows/` | 8 importable workflows: escalation, quote request, shipment tracking (template), calendar booking, GHL CRM, Twilio SMS, bonus lookup, lead-gen |
 | `migrations/` | SQL to create the Supabase tables |
 
 ## 3. Request traces
@@ -104,7 +101,6 @@ sequenceDiagram
   participant DB as Supabase
   participant L as OpenAI gpt-4o
   participant I as _process_intents (background)
-  participant N as n8n
 
   B->>S: POST /chat {message} + Bearer session token
   S->>S: rate limit, verify token → customer_id, validate, sanitize
@@ -116,8 +112,7 @@ sequenceDiagram
   S-)I: create_task(message)
   S-->>B: {"response": reply}
   I->>L: embed message (semantic intents)
-  I->>N: POST /<webhook> per detected intent
-  Note over I,N: result is logged + tracked,<br/>never shown to the model or user
+  I->>DB: record each intent (analytics_intents)
 ```
 
 ### 3b. One voice turn — `llm_websocket()` at `retell/server.py:502`
@@ -276,26 +271,19 @@ Migration 006 closes every table to browsers: row-level security is on with no p
 |---|---|---|---|
 | `analytics_messages` | One row per message: response time, intent, domain | `track_message` (`analytics.py:69`) on every message | nothing yet |
 | `analytics_conversations` | One row per finished conversation | `end_conversation` (`analytics.py:127`) — **never called**, so this table stays empty | admin dashboard stats and list |
-| `analytics_intents` | One row per detected intent, with `webhook_triggered` (now the real result, since `0af1791`) | `track_intent` | nothing yet |
+| `analytics_intents` | One row per detected intent, for statistics. `webhook_triggered` is no longer used | `track_intent` | nothing yet |
 | `domain_configs` | Prompt, greeting, colours per domain; seeded with 6 domains | admin `/api/domains` POST/PUT | admin list only. **The bot does not read it**: prompts come from `config.py`. |
 | `analytics_daily_stats` + `aggregate_daily_stats()` | Daily roll-up for fast dashboards | the SQL function, if scheduled with a cron job | nothing in the app |
 
 With `TOOL_BACKEND=supabase`, `track_shipment` reads the `shipments` table (migration 005). It returns only the columns a customer may see, because anyone who knows a reference can ask. Quotes and tickets become rows in `team_requests`, the team's work list. If no answer comes back, the same row is sent once more: its unique key makes that safe. If that fails too, the customer hears that it isn't known whether the request went through. After saving, the team gets a Slack message in the background (`SLACK_WEBHOOK_URL`). If Slack fails, `alerted_at` stays empty and the request is still in the table; nothing sends the alert again.
 
-Escalations made through the `escalate_to_human` tool are logged in `tool_actions` (migration 004). The n8n escalation workflow only posts to Slack; it doesn't use the database.
+Escalations made through the `escalate_to_human` tool are logged in `tool_actions` (migration 004).
 
-## 5. Intent detection and n8n webhooks
+## 5. Actions, handoff and intent detection
 
-There are two ways to act on what a customer wants, and only one is active at a time:
+**Actions are tools** (`TOOLS_ENABLED=1`, `fmcg` only). The model calls them during its reply, sees the result, and has to ask first for quotes. Writing needs the `tool_actions` table. n8n workflows used to do this; they were removed because three short actions are easier to test and retry safely in Python.
 
-| | Tools (`TOOLS_ENABLED=1`) | Intent webhooks |
-|---|---|---|
-| Who decides | The model, during the reply | A detector, after the reply |
-| Sees the result | Yes | No |
-| Asks first | Yes, for quotes | No |
-| Used when | The domain has write tools and the `tool_actions` table is configured | Every other case |
-
-With write tools on, detected intents are still saved to `analytics_intents`, but their webhooks don't fire: both would escalate the same message. With read tools only, the webhooks stay on, because they are then the only way to reach a person.
+**Intents are only statistics.** After the reply, a detector records what the customer wanted in `analytics_intents`. It never acts on it. The other domains have no tools, so there the bot can only answer.
 
 **Handoff rule** (`retell/handoff.py`). With write tools on, the server also steps in itself, without asking the model:
 
@@ -305,7 +293,7 @@ With write tools on, detected intents are still saved to `analytics_intents`, bu
 - In a call, it asks for a phone number and reads it back before opening the ticket. It follows Retell's transcript, so a question the caller never heard doesn't count.
 - A contact given for a quote doesn't open a ticket. The server refuses a quote request without an email or phone number.
 
-The rest of this section describes the intent path.
+The rest of this section describes intent detection.
 
 ```mermaid
 flowchart LR
@@ -314,18 +302,12 @@ flowchart LR
   SEM -->|"best intent with cosine ≥ its threshold"| H[detected list]
   KW -->|"every intent with a keyword hit<br/>(skips ones semantic found)"| H
   H --> LOOP["_process_intents, server.py:459"]
-  LOOP -->|one POST per intent| WH["trigger_intent_webhook<br/>intents.py:25"]
-  WH --> N8N[N8N_WEBHOOK_BASE + path]
   LOOP --> T[track_intent → analytics_intents]
 ```
 
 **Semantic.** Each intent has 5–7 example phrases (`INTENT_EXAMPLES`, `embeddings.py:24`). They're embedded once with `text-embedding-3-small` and averaged into one "centroid" vector per intent (`compute_intent_embeddings`, `:384`). The centroids are cached only if every intent succeeded (fixed in `1acf4d7`). For each message: embed it, compute cosine similarity to every centroid, and keep the single best intent above that intent's threshold (0.74–0.80). A domain with no examples (fmcg) skips semantic detection (`e86e935`).
 
 **Keyword.** Each domain has keyword lists (`DOMAIN_INTENTS`, `config.py:163`). Since `e346d08` a keyword must match at the **start** of a word (`\bship` matches "shipping", not "relationship"). Keyword hits get a fixed confidence of 0.5.
-
-**Webhooks.** For each detected intent, `trigger_intent_webhook` POSTs `{customer_id, message, channel, intent, domain}` to `N8N_WEBHOOK_BASE + path` with a 5-second timeout. It returns `True` only on HTTP 200. There is no retry, no queue and no idempotency key.
-
-**Coverage gap.** The config uses 19 webhook paths. Only 4 have a matching workflow in `n8n-workflows/`: `/escalate`, `/book-appointment`, `/bonus-status`, `/ghl-contact`. For the default fmcg domain, only `/escalate` exists.
 
 **Measured quality** (keyword only; `python evals/intent_eval.py --keyword-only`):
 

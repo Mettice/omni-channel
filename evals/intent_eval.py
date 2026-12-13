@@ -125,9 +125,9 @@ async def run(domain: str, dataset: str = None, keyword_only: bool = False) -> N
         if not keyword_only:
             hit = await real_semantic(text, domain)
             preds["semantic"].append({hit[0]} if hit else set())
-            preds["hybrid"].append({i for i, _, _ in await embeddings.detect_intents_hybrid(text, domain)})
+            preds["hybrid"].append({i for i, _ in await embeddings.detect_intents_hybrid(text, domain)})
         embeddings.detect_intent_semantic = no_semantic
-        preds["keyword"].append({i for i, _, _ in await embeddings.detect_intents_hybrid(text, domain)})
+        preds["keyword"].append({i for i, _ in await embeddings.detect_intents_hybrid(text, domain)})
         embeddings.detect_intent_semantic = real_semantic
 
     main = systems[-1]  # hybrid normally, keyword in offline mode

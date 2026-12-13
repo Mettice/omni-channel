@@ -103,8 +103,7 @@ def track_message(
 def track_intent(
     customer_id: str,
     intent: str,
-    confidence: float,
-    webhook_triggered: bool = False
+    confidence: float
 ) -> None:
     """Track an intent detection event."""
     supabase = get_supabase()
@@ -116,7 +115,6 @@ def track_intent(
             "customer_id": customer_id,
             "intent": intent,
             "confidence": confidence,
-            "webhook_triggered": webhook_triggered,
             "domain": DOMAIN,
             "timestamp": datetime.now(timezone.utc).isoformat()
         }).execute()

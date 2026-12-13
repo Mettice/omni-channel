@@ -2,7 +2,7 @@
 Semantic intent detection must only use the active domain's own examples.
 
 Bug: a domain without embedding examples (e.g. the default, fmcg) silently
-borrowed the "generic" examples, so it could fire generic webhook paths.
+borrowed the "generic" examples, so it could report intents it doesn't have.
 
 Run: python -m unittest discover -s tests
 """
@@ -12,7 +12,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "N8N_WEBHOOK_BASE"):
+for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY"):
     os.environ[_k] = ""
 
 from retell import embeddings  # noqa: E402
@@ -52,9 +52,8 @@ class SemanticDomainTest(unittest.IsolatedAsyncioTestCase):
         result = await embeddings.detect_intent_semantic("I want my money", domain="igaming")
 
         self.assertIsNotNone(result)
-        intent, _, webhook = result
+        intent, _ = result
         self.assertIn(intent, embeddings.INTENT_EXAMPLES["igaming"])
-        self.assertEqual(webhook, embeddings.INTENT_EXAMPLES["igaming"][intent]["webhook"])
 
 
 if __name__ == "__main__":
