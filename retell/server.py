@@ -33,6 +33,7 @@ try:
         TOOLS_ENABLED,
         TOOL_BACKEND,
         N8N_WEBHOOK_BASE,
+        SLACK_WEBHOOK_URL,
         RETELL_AGENT_ID,
         RETELL_API_KEY,
         STREAMING_CHUNK_DELAY,
@@ -90,6 +91,7 @@ except ImportError:
         TOOLS_ENABLED,
         TOOL_BACKEND,
         N8N_WEBHOOK_BASE,
+        SLACK_WEBHOOK_URL,
         RETELL_AGENT_ID,
         RETELL_API_KEY,
         STREAMING_CHUNK_DELAY,
@@ -626,7 +628,8 @@ def _get_tool_backend():
             _tool_backend = N8nBackend(N8N_WEBHOOK_BASE)
         elif TOOL_BACKEND == "supabase":
             _tool_backend = SupabaseBackend(os.environ.get("SUPABASE_URL", ""),
-                                            os.environ.get("SUPABASE_SERVICE_ROLE_KEY", ""))
+                                            os.environ.get("SUPABASE_SERVICE_ROLE_KEY", ""),
+                                            slack_url=SLACK_WEBHOOK_URL)
         else:
             _tool_backend = DemoBackend()
     return _tool_backend

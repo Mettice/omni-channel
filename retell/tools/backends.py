@@ -18,6 +18,8 @@ import asyncio
 import hashlib
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from typing import NamedTuple, Optional, Protocol
 
 import httpx
@@ -142,6 +144,7 @@ class N8nBackend:
         return failed
 
 
+SLACK_TIMEOUT = 5
 DATABASE_TIMEOUT = 5  # seconds. supabase-py's own default is 120, and a caller is waiting
 # Anyone who knows a reference can ask about it: never a name, an address or a price
 SHIPMENT_COLUMNS = "mode,route,status,last_event,eta"
@@ -168,10 +171,16 @@ class SupabaseBackend:
     A quote or ticket is one row in team_requests. When no answer comes back, the same row is
     sent once more: the unique idempotency key makes that safe, and its refusal means "saved".
     Looking it up instead would prove nothing, because the first one may still be on its way.
+
+    Then the team gets a Slack message, if there is an address for it. Save first, alert second:
+    a saved request without an alert can be found (alerted_at is empty), the other way round can't.
     """
 
-    def __init__(self, url: str = "", service_key: str = "", client=None):
+    def __init__(self, url: str = "", service_key: str = "", client=None, slack_url: str = "", slack=None):
         self._url, self._key, self._client = url, service_key, client
+        self._slack_url, self._slack = slack_url, slack or httpx
+        # In the background: the customer doesn't wait. One at a time, so one request is announced once
+        self.alerts = ThreadPoolExecutor(max_workers=1, thread_name_prefix="slack")
 
     def _db(self):
         if self._client is None:
@@ -207,10 +216,32 @@ class SupabaseBackend:
         unknown = [c for c in codes if c not in {r["code"] for r in rows}]
         if unknown:
             return {"error": f"Unknown product code(s): {', '.join(unknown)}"}
-        return {"status": "submitted", "quote_ref": self._save("quote", "Q", args, customer_id, key)}
+        reference = self._save("quote", "Q", args, customer_id, key)
+        self._announce(reference, f"New quote request {reference}.")
+        return {"status": "submitted", "quote_ref": reference}
 
     def _escalate_to_human(self, args: dict, customer_id: str, key: str) -> dict:
-        return {"status": "escalated", "ticket_ref": self._save("ticket", "T", args, customer_id, key)}
+        reference = self._save("ticket", "T", args, customer_id, key)
+        self._announce(reference, f"New ticket {reference}. Reason: {args['reason'].replace('_', ' ')}.")
+        return {"status": "escalated", "ticket_ref": reference}
+
+    def _announce(self, reference: str, text: str) -> None:
+        if self._slack_url:
+            self.alerts.submit(self._alert, reference, text)
+
+    def _alert(self, reference: str, text: str) -> None:
+        """No contact, summary or customer id in the text: those stay in the database."""
+        try:
+            table = self._db().table("team_requests")
+            rows = table.select("alerted_at").eq("reference", reference).limit(1).execute().data
+            if not rows or rows[0]["alerted_at"]:
+                return
+            self._slack.post(self._slack_url, timeout=SLACK_TIMEOUT, json={
+                "text": f"{text} Details: Supabase, table team_requests."}).raise_for_status()
+            (self._db().table("team_requests").update({"alerted_at": datetime.now(timezone.utc).isoformat()})
+             .eq("reference", reference).execute())
+        except Exception as e:  # its message may contain the address, which is a secret
+            logger.error(f"No Slack alert for {reference}: {type(e).__name__}. It is in team_requests")
 
     def _save(self, kind: str, prefix: str, args: dict, customer_id: str, key: str) -> str:
         """Returns the reference of the saved row. Raises _NotConfirmed if nobody knows whether it was saved."""

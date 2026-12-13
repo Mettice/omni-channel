@@ -16,6 +16,8 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger('omni')
+# httpx logs every address it calls: Slack's is a secret, and database ones contain customer ids
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 # === Constants ===
 HISTORY_LIMIT = 20  # messages, so about 10 turns
@@ -103,6 +105,10 @@ TOOLS_ENABLED = os.environ.get("TOOLS_ENABLED", "").strip().lower() in ("1", "tr
 TOOL_BACKEND = os.environ.get("TOOL_BACKEND", "").strip().lower() or "demo"
 if TOOL_BACKEND not in ("demo", "supabase", "n8n"):
     raise ValueError(f"TOOL_BACKEND must be demo, supabase or n8n, not {TOOL_BACKEND!r}")
+# Slack "incoming webhook" for new quotes and tickets (supabase only). The address is a secret.
+SLACK_WEBHOOK_URL = os.environ.get("SLACK_WEBHOOK_URL", "").strip()
+if TOOLS_ENABLED and TOOL_BACKEND == "supabase" and not SLACK_WEBHOOK_URL:
+    logger.warning("SLACK_WEBHOOK_URL is not set: new quotes and tickets are only in the table team_requests")
 
 # === Voice Agent Configuration ===
 # Map of voice IDs to Retell agent configurations

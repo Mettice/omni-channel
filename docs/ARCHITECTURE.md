@@ -280,7 +280,7 @@ Migration 006 closes every table to browsers: row-level security is on with no p
 | `domain_configs` | Prompt, greeting, colours per domain; seeded with 6 domains | admin `/api/domains` POST/PUT | admin list only. **The bot does not read it**: prompts come from `config.py`. |
 | `analytics_daily_stats` + `aggregate_daily_stats()` | Daily roll-up for fast dashboards | the SQL function, if scheduled with a cron job | nothing in the app |
 
-With `TOOL_BACKEND=supabase`, `track_shipment` reads the `shipments` table (migration 005). It returns only the columns a customer may see, because anyone who knows a reference can ask. Quotes and tickets become rows in `team_requests`, the team's work list. If no answer comes back, the same row is sent once more: its unique key makes that safe. If that fails too, the customer hears that it isn't known whether the request went through.
+With `TOOL_BACKEND=supabase`, `track_shipment` reads the `shipments` table (migration 005). It returns only the columns a customer may see, because anyone who knows a reference can ask. Quotes and tickets become rows in `team_requests`, the team's work list. If no answer comes back, the same row is sent once more: its unique key makes that safe. If that fails too, the customer hears that it isn't known whether the request went through. After saving, the team gets a Slack message in the background (`SLACK_WEBHOOK_URL`). If Slack fails, `alerted_at` stays empty and the request is still in the table; nothing sends the alert again.
 
 Escalations made through the `escalate_to_human` tool are logged in `tool_actions` (migration 004). The n8n escalation workflow only posts to Slack; it doesn't use the database.
 

@@ -6,10 +6,13 @@ really sends. The SQL itself was run on a real Postgres when it was written.
 
 Run: python -m unittest discover -s tests
 """
+import asyncio
 import json
+import logging
 import os
 import re
 import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -129,9 +132,13 @@ class FakeProject:
         if request.method == "GET":
             if self.lookup_fails:
                 raise httpx.ReadTimeout("slow")
-            key = request.url.params["idempotency_key"].removeprefix("eq.")
-            return httpx.Response(200, json=[{"reference": r["reference"]} for r in self.saved
-                                             if r["idempotency_key"] == key])
+            wanted = [(c, request.url.params[c]) for c in ("idempotency_key", "reference") if c in request.url.params]
+            return httpx.Response(200, json=[{c: r.get(c) for c in request.url.params["select"].split(",")}
+                                             for r in self.saved if all(f"eq.{r[c]}" == v for c, v in wanted)])
+        if request.method == "PATCH":
+            [row] = [r for r in self.saved if f"eq.{r['reference']}" == request.url.params["reference"]]
+            row.update(json.loads(request.content))
+            return httpx.Response(200, json=[row])
         self.inserts += 1
         step = self.plan.pop(0) if self.plan else None
         if step not in (None, "lost"):
@@ -257,6 +264,95 @@ class SavingTest(unittest.IsolatedAsyncioTestCase):
         reply, opened = await open_ticket(runner, "c_ana", Handoff("open_ticket", "customer_request", contact="ana@example.com"))
         self.assertTrue(opened)
         self.assertIn(self.project.saved[0]["reference"], reply)
+
+
+SLACK = "https://hooks.slack.test/services/T0/B0/secret-part"
+
+
+class AlertTest(unittest.IsolatedAsyncioTestCase):
+    """The team hears about a new row in Slack. Saving it never depends on that."""
+
+    def setUp(self):
+        self.project, self.posts, self.slack_reply = FakeProject(), [], httpx.Response(200, text="ok")
+
+        def slack(request):
+            self.posts.append((str(request.url), json.loads(request.content)["text"]))
+            if isinstance(self.slack_reply, Exception):
+                raise self.slack_reply
+            return self.slack_reply
+
+        self.backend = self.make(SLACK, slack)
+
+    def make(self, url, slack):
+        network = httpx.Client(transport=httpx.MockTransport(self.project))
+        return SupabaseBackend(
+            client=create_client("https://project.supabase.co", "sb_secret_test", ClientOptions(httpx_client=network)),
+            slack_url=url, slack=httpx.Client(transport=httpx.MockTransport(slack)))
+
+    async def send(self, tool="escalate_to_human", args=TICKET, times=1):
+        for _ in range(times):
+            result = await self.backend.run(tool, args, "c_ana", "key-1")
+        self.backend.alerts.shutdown(wait=True)
+        return result
+
+    async def test_a_ticket_is_announced_and_marked(self):
+        result = await self.send()
+        [(url, text)] = self.posts
+        self.assertEqual(url, SLACK)
+        self.assertIn(result["ticket_ref"], text)
+        self.assertIn("complaint", text)
+        self.assertTrue(self.project.saved[0]["alerted_at"])
+
+    async def test_a_quote_is_announced(self):
+        result = await self.send("request_quote", QUOTE)
+        self.assertIn(f"New quote request {result['quote_ref']}", self.posts[0][1])
+
+    async def test_no_customer_details_go_to_slack(self):
+        await self.send()
+        for private in ("ana@example.com", "Pallet", "c_ana"):
+            self.assertNotIn(private, self.posts[0][1])
+
+    async def test_the_same_request_twice_is_announced_once(self):
+        await self.send(times=2)
+        self.assertEqual(len(self.posts), 1)
+
+    async def test_a_save_whose_answer_got_lost_is_announced_too(self):
+        self.project.plan = ["lost"]
+        await self.send()
+        self.assertEqual(len(self.posts), 1)
+
+    async def test_slack_down_changes_nothing_for_the_customer(self):
+        for reply in (httpx.ConnectError("down"), httpx.Response(404, text="no_service")):
+            with self.subTest(reply=reply), self.assertLogs("omni", "ERROR") as logs:
+                self.setUp()
+                self.slack_reply = reply
+                self.assertEqual((await self.send())["status"], "escalated")
+                self.assertIsNone(self.project.saved[0].get("alerted_at"))  # can be found in the table
+            self.assertNotIn("secret-part", "".join(logs.output))
+
+    async def test_the_customer_does_not_wait_for_slack(self):
+        hold = threading.Event()
+        self.backend = self.make(SLACK, lambda request: (hold.wait(5), httpx.Response(200))[1])
+        result = await asyncio.wait_for(self.backend.run("escalate_to_human", TICKET, "c_ana", "key-1"), 2)
+        self.assertEqual(result["status"], "escalated")
+        hold.set()
+        self.backend.alerts.shutdown(wait=True)
+
+    async def test_nothing_saved_means_nothing_announced(self):
+        self.project.plan = [httpx.ConnectError("down")]
+        with self.assertLogs("omni", "ERROR"):
+            await self.send()
+        self.assertEqual(self.posts, [])
+
+    async def test_without_an_address_nothing_is_sent(self):
+        self.backend = self.make("", None)
+        with mock.patch.object(self.backend, "_alert") as alert:
+            self.assertEqual((await self.send())["status"], "escalated")
+        alert.assert_not_called()
+
+    def test_web_addresses_are_not_logged(self):
+        """httpx logs every address it calls. Slack's is a secret, and ours contain customer ids."""
+        self.assertFalse(logging.getLogger("httpx").isEnabledFor(logging.INFO))
 
 
 class MigrationTest(unittest.TestCase):

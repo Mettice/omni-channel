@@ -93,7 +93,8 @@ python scripts/ingest_kb.py --domain fmcg
 | `KB_EMBEDDER` | no | `local` (default, free, needs `requirements-dev.txt`) or `openai` |
 | `KB_ENABLED` | no | `1` turns on grounded answers: `/chat` adds numbered sources to the prompt and returns `sources` and `grounded` |
 | `TOOLS_ENABLED` | no | `1` lets the LLM call tools on **invented demo data**: shipment tracking, plus quote requests (asks the customer first) and escalation when `SUPABASE_SERVICE_ROLE_KEY` is set and migration 004 has run. Works in chat (`/chat` returns `tools_used`) and in voice calls |
-| `TOOL_BACKEND` | no | Where tools run: `demo` (default, invented data), `supabase` (your own tables, migration 005: quotes and tickets become rows in `team_requests`, which your team must check) or `n8n` (the three tool workflows [below](#n8n-workflows), at `N8N_WEBHOOK_BASE`) |
+| `TOOL_BACKEND` | no | Where tools run: `demo` (default, invented data), `supabase` (your own tables, migration 005: quotes and tickets become rows in `team_requests`) or `n8n` (the three tool workflows [below](#n8n-workflows), at `N8N_WEBHOOK_BASE`) |
+| `SLACK_WEBHOOK_URL` | no | Slack [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/): tells your team about new quotes and tickets with `TOOL_BACKEND=supabase`. Contains the reference and reason, never customer details. Keep the address secret |
 | `KB_MIN_SIMILARITY`, `KB_TOP_K` | no | Default `0.53` and `4`. The threshold is for local bge-small; re-tune with `evals/retrieval_eval.py` before using `openai` |
 | `RETELL_API_KEY` | for voice | Creating web calls |
 | `RETELL_AGENT_ID` | for voice | Your Retell agent (has a default, but set your own) |
