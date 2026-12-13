@@ -136,7 +136,7 @@ pip install -r requirements-dev.txt; python scripts/download_kb_model.py
 python -m unittest discover -s tests
 ```
 
-All tests run offline, no API keys needed.
+All tests run offline, no API keys needed. Real keys in `.env` are ignored, and a test that tries to connect to another computer fails (`tests/__init__.py`).
 
 ```powershell
 python evals/intent_eval.py --domain fmcg --keyword-only
