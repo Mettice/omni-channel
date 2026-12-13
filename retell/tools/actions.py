@@ -38,6 +38,8 @@ except ImportError:  # flat import mode (python retell/server.py)
     from handoff import contact_error
 
 PROPOSAL_TTL = timedelta(minutes=10)
+MISSING_CONTACT = ("The sales team can't answer without a contact. Ask the customer which email address or phone "
+                   "number the quote should go to; never guess one.")
 
 
 def _utcnow() -> datetime:
@@ -52,7 +54,7 @@ def summarize(tool: str, args: dict) -> str:
     """What the customer is asked to confirm, in plain words."""
     if tool == "request_quote":
         items = ", ".join(f"{i['quantity']} x {i['product_code']}" for i in args["items"])
-        return f"Quote request: {items} to {args['destination_country']}, {args['incoterm']}."
+        return f"Quote request: {items} to {args['destination_country']}, {args['incoterm']}. Send it to {args['contact']}."
     return f"{tool}: {json.dumps(args, sort_keys=True)}"
 
 
@@ -70,7 +72,10 @@ class ActionRunner:
         spec = self.tools[tool]
         if spec.kind == "read":
             return await self.backend.run(tool, args, customer_id, idempotency_key)
-        problem = contact_error(args.get("contact", ""), self.customer_words)
+        contact = args.get("contact", "")
+        problem = contact_error(contact, self.customer_words)
+        if spec.needs_contact and not contact.strip():
+            problem = MISSING_CONTACT
         if problem:
             return {"error": problem}  # nothing stored, nothing sent
         h = args_hash(args)

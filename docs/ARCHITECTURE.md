@@ -303,6 +303,7 @@ With write tools on, detected intents are still saved to `analytics_intents`, bu
 - The bot can't answer twice in a row: the server asks for a contact.
 - A customer gets one automatic ticket every 2 hours. Asking again returns the same reference.
 - In a call, it asks for a phone number and reads it back before opening the ticket. It follows Retell's transcript, so a question the caller never heard doesn't count.
+- A contact given for a quote doesn't open a ticket. The server refuses a quote request without an email or phone number.
 
 The rest of this section describes the intent path.
 

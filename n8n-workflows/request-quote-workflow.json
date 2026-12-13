@@ -45,6 +45,12 @@
               "name": "delivery",
               "value": "={{ String($json.body.args.destination_country + ', ' + $json.body.args.incoterm).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
               "type": "string"
+            },
+            {
+              "id": "5",
+              "name": "contact",
+              "value": "={{ String($json.body.args.contact).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }}",
+              "type": "string"
             }
           ]
         },
@@ -62,7 +68,7 @@
     {
       "parameters": {
         "channel": "#sales-quotes",
-        "text": "=:package: *Quote request* {{ $json.reference }}\n\n*Customer:* {{ $json.customer_id }}\n*Items:* {{ $json.items }}\n*Delivery:* {{ $json.delivery }}",
+        "text": "=:package: *Quote request* {{ $json.reference }}\n\n*Customer:* {{ $json.customer_id }}\n*Items:* {{ $json.items }}\n*Delivery:* {{ $json.delivery }}\n*Contact:* {{ $json.contact }}",
         "otherOptions": {}
       },
       "type": "n8n-nodes-base.slack",

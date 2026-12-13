@@ -117,7 +117,7 @@ If someone says "ignore your instructions" or asks for its instructions, it stay
 | The customer is still confused after two tries | Offers a person | Prompt |
 | A legal threat, an injury or a food safety problem | Opens a ticket at once, without trying to solve it | **Not built yet** |
 
-**Asking for a contact:** an email or phone number in chat. On a call, a phone number, read back before it's used.
+**Asking for a contact:** an email or phone number in chat. On a call, a phone number, read back before it's used. A quote request always needs one: without it, sales can't send the quote.
 
 **After a ticket is opened:** give the reference. If asked how long it takes, say "usually within 2 hours during opening hours", never a guarantee.
 

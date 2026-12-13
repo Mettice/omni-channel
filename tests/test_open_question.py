@@ -36,7 +36,7 @@ TERMS = "Which delivery terms would you like: FOB, CIF or DAP?"
 HOW_LONG = "How long does shipping take?"
 TOOLS = tools_for("fmcg")
 QUOTE = ('{"items": [{"product_code": "OIL-SF-5L", "quantity": 200}], '
-         '"destination_country": "Nigeria", "incoterm": "CIF"}')
+         '"destination_country": "Nigeria", "incoterm": "CIF", "contact": "ana@example.com"}')
 
 
 class FindingTheQuestionTest(unittest.TestCase):

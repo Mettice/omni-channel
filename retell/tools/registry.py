@@ -30,6 +30,7 @@ class Tool:
     parameters: dict           # JSON Schema of the arguments
     kind: str                  # "read" (looks something up) or "write" (changes something)
     needs_confirmation: bool   # write tools that must get the customer's "yes" first (step 4-3)
+    needs_contact: bool = False  # pointless without an email or phone number to answer to
 
     def openai_schema(self) -> dict:
         return {"type": "function", "function": {
@@ -57,7 +58,7 @@ FMCG_TOOLS = [
     Tool(
         name="request_quote",
         description="Send a quote request to the sales team. Only after the customer has given product "
-                    "codes, quantities, destination country and delivery terms.",
+                    "codes, quantities, destination country, delivery terms, and where to send the quote.",
         parameters=_obj({
             "items": {"type": "array", "minItems": 1, "maxItems": 10, "items": _obj({
                 "product_code": {"type": "string", "pattern": PRODUCT_CODE, "maxLength": 20,
@@ -67,8 +68,11 @@ FMCG_TOOLS = [
             })},
             "destination_country": {"type": "string", "minLength": 2, "maxLength": 56},
             "incoterm": {"type": "string", "enum": ["FOB", "CIF", "DAP"]},
+            "contact": {"type": "string", "maxLength": 120,
+                        "description": "Email or phone number for the quote, exactly as the customer gave it. "
+                                       "Ask for it before calling; on a call, ask for a phone number."},
         }),
-        kind="write", needs_confirmation=True,
+        kind="write", needs_confirmation=True, needs_contact=True,
     ),
     Tool(
         name="escalate_to_human",

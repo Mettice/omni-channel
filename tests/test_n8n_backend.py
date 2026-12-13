@@ -35,7 +35,7 @@ BASE = "https://n8n.test/webhook"
 CUSTOMER = "c_" + "A" * 22
 TRACK = ("track_shipment", {"reference": "SHP-48213"})
 QUOTE = ("request_quote", {"items": [{"product_code": "OIL-SF-5L", "quantity": 200}],
-                           "destination_country": "Nigeria", "incoterm": "CIF"})
+                           "destination_country": "Nigeria", "incoterm": "CIF", "contact": "ana@example.com"})
 ESCALATE = ("escalate_to_human", {"reason": "complaint", "summary": "Pallet arrived wet", "contact": ""})
 
 
@@ -170,6 +170,14 @@ class WorkflowFileTest(unittest.TestCase):
         for tool in ("escalate_to_human", "request_quote"):
             respond = next(n for n in self.load(tool)[1]["nodes"] if n["type"].endswith(".respondToWebhook"))
             self.assertIn(f"status: '{N8N_TOOLS[tool].done_status}'", respond["parameters"]["responseBody"])
+
+    def test_the_team_sees_how_to_reach_the_customer(self):
+        for tool in ("escalate_to_human", "request_quote"):
+            nodes = {n["type"].split(".")[-1]: n["parameters"] for n in self.load(tool)[1]["nodes"]}
+            fields = {a["name"]: a["value"] for a in nodes["set"]["assignments"]["assignments"]}
+            self.assertRegex(fields["contact"], r"args\??\.contact")
+            self.assertIn("&lt;", fields["contact"])  # no Slack markup from a customer
+            self.assertIn("{{ $json.contact }}", nodes["slack"]["text"])
 
     def test_no_old_database_old_field_or_secret(self):
         for tool in self.FILES:

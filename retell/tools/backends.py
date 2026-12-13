@@ -207,17 +207,16 @@ class SupabaseBackend:
         unknown = [c for c in codes if c not in {r["code"] for r in rows}]
         if unknown:
             return {"error": f"Unknown product code(s): {', '.join(unknown)}"}
-        return {"status": "submitted", "quote_ref": self._save("quote", "Q", args, "", customer_id, key)}
+        return {"status": "submitted", "quote_ref": self._save("quote", "Q", args, customer_id, key)}
 
     def _escalate_to_human(self, args: dict, customer_id: str, key: str) -> dict:
-        details = {k: v for k, v in args.items() if k != "contact"}
-        return {"status": "escalated",
-                "ticket_ref": self._save("ticket", "T", details, args["contact"], customer_id, key)}
+        return {"status": "escalated", "ticket_ref": self._save("ticket", "T", args, customer_id, key)}
 
-    def _save(self, kind: str, prefix: str, details: dict, contact: str, customer_id: str, key: str) -> str:
+    def _save(self, kind: str, prefix: str, args: dict, customer_id: str, key: str) -> str:
         """Returns the reference of the saved row. Raises _NotConfirmed if nobody knows whether it was saved."""
         row = {"reference": _ref(prefix, key), "idempotency_key": key, "kind": kind, "domain": DOMAIN,
-               "customer_id": customer_id, "details": details, "contact": contact}
+               "customer_id": customer_id, "contact": args["contact"],
+               "details": {k: v for k, v in args.items() if k != "contact"}}
         unsure = False
         for attempt in range(1, 5):
             try:

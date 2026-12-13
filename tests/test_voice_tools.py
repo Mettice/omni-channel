@@ -39,7 +39,7 @@ from retell.tools.backends import DemoBackend  # noqa: E402
 from test_history_dedup import FakeWS  # noqa: E402
 
 QUOTE = {"items": [{"product_code": "OIL-SF-5L", "quantity": 200}],
-         "destination_country": "Nigeria", "incoterm": "CIF"}
+         "destination_country": "Nigeria", "incoterm": "CIF", "contact": "ana@example.com"}
 
 
 class StreamCompletionTest(unittest.IsolatedAsyncioTestCase):

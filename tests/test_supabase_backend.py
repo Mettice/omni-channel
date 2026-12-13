@@ -106,7 +106,7 @@ class SupabaseBackendTest(unittest.IsolatedAsyncioTestCase):
 
 
 QUOTE = {"items": [{"product_code": "OIL-SF-5L", "quantity": 200}], "destination_country": "Nigeria",
-         "incoterm": "CIF"}
+         "incoterm": "CIF", "contact": "ana@example.com"}
 TICKET = {"reason": "complaint", "summary": "Pallet arrived wet", "contact": "ana@example.com"}
 
 
@@ -164,7 +164,8 @@ class SavingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, {"status": "submitted", "quote_ref": _ref("Q", "key-1")})
         self.assertEqual(self.project.saved, [{
             "reference": result["quote_ref"], "idempotency_key": "key-1", "kind": "quote", "domain": "fmcg",
-            "customer_id": "c_ana", "details": QUOTE, "contact": ""}])
+            "customer_id": "c_ana", "contact": "ana@example.com",
+            "details": {k: v for k, v in QUOTE.items() if k != "contact"}}])
 
     async def test_a_ticket_is_saved_with_the_contact_in_its_own_column(self):
         result = await self.ticket()

@@ -22,7 +22,7 @@ for _k in ("OPENAI_API_KEY", "RETELL_API_KEY", "SUPABASE_URL", "SUPABASE_KEY", "
     os.environ[_k] = ""
 
 from retell.handoff import (  # noqa: E402
-    ASK_REPLY, SECOND_MISS_REPLY, VOICE_ASK_REPLY, VOICE_SECOND_MISS, Handoff, after_reply, before_reply, before_voice_reply, contact_error,
+    ASK_CONTACT, ASK_REPLY, SECOND_MISS_REPLY, VOICE_ASK_REPLY, VOICE_SECOND_MISS, Handoff, after_reply, before_reply, before_voice_reply, contact_error,
     open_ticket, read_back, spoken_number, voice_turns)
 from retell.kb.prompting import DONT_KNOW, DONT_KNOW_OFFER, build_kb_instructions, is_dont_know  # noqa: E402
 from retell.kb.retriever import Passage  # noqa: E402
@@ -167,6 +167,37 @@ class RuleTest(unittest.TestCase):
     def test_misses_never_ask_twice_or_open_a_ticket_nobody_wanted(self):
         ignored = [bot(SECOND_MISS_REPLY)]  # asked, and the customer asked something else instead
         self.assertIsNone(after_reply(ignored, DONT_KNOW_OFFER))
+
+
+class QuoteContactTest(unittest.TestCase):
+    """A contact for a quote must not open a ticket. The model asks for it, in its own words."""
+
+    def test_chat(self):
+        history = [user("200 cartons to Nigeria, CIF"), bot(f"For the quote: {ASK_CONTACT}")]
+        self.assertIsNone(before_reply(history, "ana@example.com"))
+        self.assertEqual(before_reply(history, "I want a manager").action, "ask_contact")
+
+    def test_a_call(self):
+        def rule(*turns):
+            return before_voice_reply(*voice_turns(said(*turns)))
+
+        ask = "a: What's the best phone number for the quote?"
+        confirm = "a: A quote for 200 cartons to Nigeria, sent to 6 9 9, 1 2 3, 4 5 6. Shall I send it?"
+        self.assertIsNone(rule("u: a quote please", ask, "u: 699 123 456"))
+        self.assertIsNone(rule("u: a quote please", ask, "u: 699 123 456", confirm, "u: yes"))
+        # Also when we asked for a number to hand the caller over, earlier in the call
+        earlier = ("u: I want a manager", "a: " + VOICE_ASK_REPLY, "u: no, just a quote")
+        self.assertIsNone(rule(*earlier, ask, "u: 699 123 456"))
+        for answer in ("yes", "no"):
+            self.assertIsNone(rule(*earlier, ask, "u: 699 123 456", confirm, f"u: {answer}"))
+        # A person is still a person
+        self.assertEqual(rule("u: a quote please", ask, "u: I want a manager").action, "ask_contact")
+
+    def test_our_own_question_still_counts_when_the_reply_mentions_a_quote(self):
+        history, message = voice_turns(said(
+            "u: how long is a quote valid", f"a: I don't know how long a quote is valid. {VOICE_SECOND_MISS}",
+            "u: 699 123 456"))
+        self.assertEqual(before_voice_reply(history, message).action, "read_back")
 
 
 class OpenTicketTest(unittest.IsolatedAsyncioTestCase):

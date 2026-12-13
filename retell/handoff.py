@@ -100,11 +100,17 @@ def _said(history: list[dict], role: str) -> list[str]:
     return [m["content"] for m in history if m["role"] == role]
 
 
+def _for_quote(text: str) -> bool:
+    """The model asking for a quote's contact, or to confirm a quote: the answer must not open a ticket."""
+    return bool(re.search(r"\bquot(?:e|ation)\b", text, re.IGNORECASE)) and VOICE_ASK not in text
+
+
 def before_reply(history: list[dict], message: str) -> Optional[Handoff]:
     """What to do instead of calling the LLM, or None for a normal reply."""
     agent = _said(history, "assistant")
     last = agent[-1] if agent else ""
-    if ASK_CONTACT in last:
+    asks = [text for text in agent if ASK_CONTACT in text and not _for_quote(text)]
+    if last in asks:
         contact = _find_contact(message)
         if contact:
             return Handoff("open_ticket", "cannot_answer" if is_dont_know(last) else "customer_request", contact)
@@ -113,7 +119,7 @@ def before_reply(history: list[dict], message: str) -> Optional[Handoff]:
     # An earlier email can be reused; an earlier number may be an order or a quantity, so only this message's
     earlier = [e for e in map(_find_email, _said(history, "user")) if e]
     contact = _find_contact(message) or (earlier[-1] if earlier else "")
-    if contact or any(ASK_CONTACT in text for text in agent):
+    if contact or asks:
         return Handoff("open_ticket", "customer_request", contact)
     return Handoff("ask_contact", "customer_request")
 
@@ -186,13 +192,13 @@ def before_voice_reply(history: list[dict], message: str, known_words: list[str]
         return None
     agent, caller = _said(history, "assistant"), _said(history, "user")
     last = agent[-1] if agent else ""
-    asks = [text for text in agent if _VOICE_ASKED.search(text)]
+    asks = [text for text in agent if _VOICE_ASKED.search(text) and not _for_quote(text)]
     reason = "cannot_answer" if asks and is_dont_know(asks[-1]) else "customer_request"
     asked_enough = len(asks) >= 2
     number = spoken_number(message)
 
     given = spoken_number(caller[-1]) if caller else ""
-    if asks and given:  # the caller gave a number, and then the agent said `last`
+    if asks and given and not _for_quote(last):  # the caller gave a number, and then the agent said `last`
         heard_it_all = _digits(given) in _digits(_spoken_digits(last))
         if (heard_it_all or read_back(given).startswith(last)) and number in ("", given):
             if _WRONG.match(message):
@@ -201,7 +207,7 @@ def before_voice_reply(history: list[dict], message: str, known_words: list[str]
                 return Handoff("open_ticket" if heard_it_all else "read_back", reason, given)
         elif heard_it_all and number:
             return Handoff("read_back", reason, number)
-    if _VOICE_ASKED.search(last):
+    if last in asks:
         if number:
             return Handoff("read_back", reason, number)
         if _YES.fullmatch(message):  # "yes" to the offer, but no number yet

@@ -29,7 +29,7 @@ from retell.tools.registry import tools_for  # noqa: E402
 
 TOOLS = tools_for("fmcg")
 QUOTE = {"items": [{"product_code": "OIL-SF-5L", "quantity": 200}],
-         "destination_country": "Nigeria", "incoterm": "CIF"}
+         "destination_country": "Nigeria", "incoterm": "CIF", "contact": "ana@example.com"}
 ESCALATE = {"reason": "customer_request", "summary": "Wants to talk to sales", "contact": ""}
 ALICE, BOB = "c_" + "A" * 22, "c_" + "B" * 22
 
@@ -75,6 +75,31 @@ class ActionRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("same arguments", result["next_step"])
         self.assertEqual(self.backend.calls, [])
         self.assertEqual([r["status"] for r in self.store.rows.values()], ["pending"])
+
+    async def test_a_quote_without_a_contact_is_not_even_proposed(self):
+        """Nobody could send the customer the quote."""
+        for nothing in ("", "  "):
+            result = await self.runner("t1").run("request_quote", {**QUOTE, "contact": nothing}, ALICE, "k")
+            self.assertIn("email address or phone number", result["error"])
+        self.assertEqual((self.store.rows, self.backend.calls), ({}, []))
+
+    async def test_a_quote_contact_must_come_from_the_customer(self):
+        runner = ActionRunner(self.backend, self.store, TOOLS, turn_id="t1", now=self.clock,
+                              customer_words=["quote me 200 cartons to Nigeria"])
+        self.assertIn("did not write", (await runner.run("request_quote", QUOTE, ALICE, "k"))["error"])
+        self.assertEqual(self.store.rows, {})
+
+    async def test_the_customer_confirms_the_contact_too(self):
+        first = await self.runner("t1").run("request_quote", QUOTE, ALICE, "k")
+        self.assertIn("ana@example.com", first["summary"])
+        corrected = {**QUOTE, "contact": "ana@example.org"}
+        second = await self.runner("t2").run("request_quote", corrected, ALICE, "k")
+        self.assertEqual(second["status"], "needs_confirmation")
+        self.assertEqual(self.backend.calls, [])
+
+    async def test_a_ticket_still_works_without_a_contact(self):
+        ticket = {"reason": "complaint", "summary": "Pallet arrived wet", "contact": ""}
+        self.assertEqual((await self.runner("t1").run("escalate_to_human", ticket, ALICE, "k"))["status"], "escalated")
 
     async def test_model_cannot_confirm_in_the_same_turn(self):
         runner = self.runner("t1")

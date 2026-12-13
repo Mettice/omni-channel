@@ -376,17 +376,19 @@ class ChatWithToolsTest(unittest.IsolatedAsyncioTestCase):
         store = MemoryActionStore()
         server._get_action_store = lambda: store
         quote = {"items": [{"product_code": "OIL-SF-5L", "quantity": 200}],
-                 "destination_country": "Nigeria", "incoterm": "CIF"}
+                 "destination_country": "Nigeria", "incoterm": "CIF", "contact": "ana@example.com"}
         # Message 1: the model asks for the quote, the server only proposes it
         self.model.replies = [asks(tool_call("request_quote", quote)),
                               says("Quote request: 200 x OIL-SF-5L to Nigeria, CIF. Shall I send it?")]
-        _, first = await self.send("Quote me 200 cartons of OIL-SF-5L to Nigeria, CIF")
+        _, first = await self.send("Quote me 200 cartons of OIL-SF-5L to Nigeria, CIF. I'm at ana@example.com")
         offered = {t["function"]["name"] for t in self.model.requests[0]["tools"]}
         self.assertEqual(offered, {"track_shipment", "request_quote", "escalate_to_human"})
         self.assertEqual(json.loads(self.model.requests[1]["messages"][-1]["content"])["status"],
                          "needs_confirmation")
         self.assertEqual(self.backend.calls, [])
         # Message 2: the customer says yes, the same call now runs once
+        server.get_customer_messages = lambda cid: [
+            {"role": "user" if role == "user" else "assistant", "content": text} for role, text in self.rows]
         self.model.replies = [asks(tool_call("request_quote", quote)), says("Sent, your reference is Q-...")]
         _, second = await self.send("yes please")
         self.assertEqual([c[0] for c in self.backend.calls], ["request_quote"])
