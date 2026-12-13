@@ -67,6 +67,7 @@ flowchart TB
 | `retell/graph.py` | One turn of the conversation, as a LangGraph graph ([3c](#3c-the-conversation-graph--retellgraphpy)) |
 | `retell/agent.py` | The model and tools loop, as a second graph |
 | `retell/dialogue.py`, `retell/handoff.py` | Rules that need no model: silence, repeats, goodbyes, the open question, handing over to a person |
+| `retell/latency.py` | How long each reply took, and a summary for the call |
 | `retell/speech.py` | On a call: collects the reply into sentences and makes them sound right ("S H P, 4 8 2 1 3"), and puts the written form back in the transcript |
 | `retell/llm.py` | Calls OpenAI chat completions; streaming version passes tokens on as they arrive |
 | `retell/db.py` | Reads/writes `player_sessions` and `call_mappings` in Supabase |
@@ -165,6 +166,8 @@ sequenceDiagram
   S->>DB: insert agent reply
   S-)I: create_task(words)
 ```
+
+**How long the caller waits** (`retell/latency.py`). Each reply logs four times, from the moment Retell asks: `ready` (history loaded, words saved), `first words` (the first sentence, perhaps only "One moment, let me check that."), `answer` (the first sentence of the real answer) and `done`. When the call ends, one line gives the typical wait (p50) and the slow ones (p95). The server can't see when the caller stopped speaking or when the voice started, so it also asks Retell for its own end-to-end numbers about 10 seconds after the call.
 
 **One thing to notice:** the streaming call is awaited inside the `async for msg in ws` loop. While a reply is streaming, the server can't read the next Retell event. So if the caller interrupts (barge-in), the old answer keeps streaming until it's done.
 

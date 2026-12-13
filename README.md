@@ -136,7 +136,7 @@ pip install -r requirements-dev.txt; python scripts/download_kb_model.py
 python -m unittest discover -s tests
 ```
 
-443 offline tests, no API keys needed.
+All tests run offline, no API keys needed.
 
 ```powershell
 python evals/intent_eval.py --domain fmcg --keyword-only

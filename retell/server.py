@@ -58,6 +58,7 @@ try:
     from .dialogue import VOICE_FILLER
     from .graph import ChatContext, forget, run_chat_turn
     from .handoff import voice_turns
+    from .latency import ReplyClock, summary as latency_summary
     from .tools.actions import ActionRunner, action_store_from_env
     from .tools.backends import DemoBackend, SupabaseBackend
     from .tools.registry import tools_for
@@ -114,6 +115,7 @@ except ImportError:
     from dialogue import VOICE_FILLER
     from graph import ChatContext, forget, run_chat_turn
     from handoff import voice_turns
+    from latency import ReplyClock, summary as latency_summary
     from tools.actions import ActionRunner, action_store_from_env
     from tools.backends import DemoBackend, SupabaseBackend
     from tools.registry import tools_for
@@ -799,8 +801,8 @@ class _SpeakingWS:
     Never says "[1]", even if the model writes it. `changes` remembers what was converted.
     """
 
-    def __init__(self, ws, changes: dict):
-        self._ws, self._changes = ws, changes
+    def __init__(self, ws, changes: dict, clock: ReplyClock):
+        self._ws, self._changes, self._clock = ws, changes, clock
         self._stripper, self._sentences = CitationStripper(), Sentences()
         self._event = {}
 
@@ -827,6 +829,9 @@ class _SpeakingWS:
     async def _say(self, text: str):
         if text.strip():
             await self._ws.send_str(json.dumps({**self._event, "content": spoken(text, changes=self._changes)}))
+            self._clock.mark("first words")
+            if text.strip() != VOICE_FILLER:
+                self._clock.mark("answer")
 
 
 async def _warm_up_kb(app):
@@ -903,6 +908,7 @@ class _Call:
     earlier: list | None = None
     greeted: bool = False
     spoken: dict = field(default_factory=dict)  # what was converted for speech, to put it back
+    waits: list[dict] = field(default_factory=list)  # how long each reply took (latency.py)
     ws: web.WebSocketResponse | None = None  # the newest connection
     expiry: asyncio.TimerHandle | None = None
 
@@ -946,6 +952,39 @@ async def _forget_call(call_id: str) -> None:
     await forget(f"call:{call_id}")
     delete_call_mapping(call_id)
     logger.info(f"Call ended: {call.customer_id if call else call_id}")
+    if call and call.waits:
+        logger.info(f"Latency of call {call_id}: {latency_summary(call.waits)}")
+        if RETELL_API_KEY:
+            task = asyncio.create_task(_log_retell_latency(call_id))
+            _reports.add(task)  # asyncio itself doesn't keep a task alive
+            task.add_done_callback(_reports.discard)
+
+
+RETELL_REPORT_WAITS = (10, 60)  # seconds; Retell needs a moment after the call
+_reports: set[asyncio.Task] = set()
+
+
+async def _log_retell_latency(call_id: str) -> None:
+    """
+    What the caller really felt, from the end of their speech to the start of ours. Only Retell
+    can measure it. Its report also holds the whole conversation: log nothing but the numbers.
+    """
+    try:
+        async with aiohttp.ClientSession() as session:
+            for wait in RETELL_REPORT_WAITS:
+                await asyncio.sleep(wait)
+                async with session.get(f"https://api.retellai.com/v2/get-call/{call_id}",
+                                       headers={"Authorization": f"Bearer {RETELL_API_KEY}"},
+                                       timeout=aiohttp.ClientTimeout(total=20)) as resp:
+                    resp.raise_for_status()
+                    e2e = ((await resp.json()).get("latency") or {}).get("e2e")
+                if e2e:
+                    logger.info(f"Retell latency of call {call_id}: end to end p50 {e2e.get('p50')}, "
+                                f"p95 {e2e.get('p95')}, max {e2e.get('max')} ms")
+                    return
+        logger.warning(f"Retell has no latency numbers for call {call_id}")
+    except Exception as e:
+        logger.warning(f"Could not read Retell's latency for call {call_id}: {type(e).__name__}")
 
 
 async def llm_websocket(request: web.Request) -> web.StreamResponse:
@@ -1026,6 +1065,7 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                 continue
 
             if interaction_type in ("response_required", "reminder_required"):
+                clock = ReplyClock()
                 silent = interaction_type == "reminder_required"  # the caller has gone quiet
                 # Ensure we have a customer_id
                 if not call.customer_id:
@@ -1065,12 +1105,13 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
 
                 try:
                     search = KB_ENABLED and not silent
-                    out = _SpeakingWS(ws, call.spoken)
+                    out = _SpeakingWS(ws, call.spoken, clock)
                     tools = _offered_tools() if not silent else []
                     reply = _VoiceReply(out, response_id)
                     turn_id = _voice_turn_id(call_id, transcript)
                     runner = _tool_runner(_FillerBackend(_get_tool_backend(), reply), tools,
                                           turn_id=turn_id) if tools else None
+                    clock.mark("ready")
                     # `said` is empty when the caller said nothing new: repeating an old "yes" after
                     # a new question would look like the answer to it
                     turn = await run_chat_turn(heard, said, ChatContext(
@@ -1084,6 +1125,9 @@ async def llm_websocket(request: web.Request) -> web.StreamResponse:
                     await reply.finish(end_call=turn.get("end_call", False))
                     if silent:
                         continue  # not part of the conversation: nothing to save
+                    clock.mark("done")
+                    call.waits.append(clock.ms)
+                    logger.info(f"Latency: {clock}")
                     response = turn["response"]
                     if search:
                         response = strip_citations(response)

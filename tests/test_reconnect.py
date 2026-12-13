@@ -45,7 +45,7 @@ class ReconnectTest(unittest.IsolatedAsyncioTestCase):
             self.mapping.pop(call_id, None)
 
         for name, value in {
-            "LLM_WS_SECRET": "s3cret", "STREAMING_CHUNK_DELAY": 0, "KB_ENABLED": False, "TOOLS_ENABLED": False,
+            "LLM_WS_SECRET": "s3cret", "RETELL_API_KEY": "", "STREAMING_CHUNK_DELAY": 0, "KB_ENABLED": False, "TOOLS_ENABLED": False,
             "stream_completion": stream_completion, "get_call_mapping": self.mapping.get,
             "delete_call_mapping": unmap, "start_conversation": lambda *a, **k: None,
             "save_message": lambda c, role, text, channel="voice": self.rows.append((c, role, text)),
